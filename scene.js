@@ -1,8 +1,8 @@
 // 3D 街景主體：天空與日夜光線、沿路線一段一段產生道路與街道、鏡頭與自動降畫質
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js';
-import { LW, ISLAND, MEDIAN, carPoint, laneLat, onRoute, random, sidewalk, spanAt, sunAt } from './nav.js';
+import { LW, ISLAND, MEDIAN, carPoint, formAt, groundAt, laneLat, onRoute, random, sidewalk, spanAt, sunAt } from './nav.js';
 import { canvas, makeMaterials } from './materials.js';
-import { Geo, Signs, UP, V, WHITE, buildLot, contact, furniture, heroCar, lamp, person, pole, tree, vehicle } from './props.js';
+import { Geo, Signs, UP, V, WHITE, block, buildLot, furniture, heroCar, lamp, person, pole, post, tree, vehicle } from './props.js';
 
 const CHUNK = 60, AHEAD = 300, BEHIND = 60;
 
@@ -17,22 +17,82 @@ function twinRuns(trip, q, a, b) {
   return out;
 }
 
+// 依高低型態再切開
+const cutForms = (trip, a, b) => { const out = []; for (const f of trip.forms) { const x = f === trip.forms[0] ? a : Math.max(a, f.s), y = f === trip.forms.at(-1) ? b : Math.min(b, f.end); if (y - x > .05) out.push([x, y, f]); } return out; };
+// 路旁土地類型：ring 0 近（約 45 公尺）、1 遠（約 100 公尺）。沒有資料時每 360 公尺換一種
+const landAt = (trip, s, side, ring) => trip.land?.[Math.max(0, Math.round(s / 60))]?.[(side > 0 ? 0 : 2) + ring] ?? ['forest', 'farm', 'built', 'farm', 'forest', 'open'][Math.floor(random(Math.floor(s / 360) * 13 + side * 5 + ring + Math.round(trip.length))() * 6)];
+
 // 產生器：每完成一小部分就 yield，讓呼叫端把工作分散到多個畫面
 function* buildChunk(trip, mats, index, night) {
   const { path, crosses, spans, length } = trip, s0 = index * CHUNK, s1 = s0 + CHUNK, rnd = random(index * 7919 + 17 + Math.round(length));
   const G = Object.fromEntries(Object.keys(mats).map(k => [k, new Geo()])), signs = new Signs(), wires = [];
-  const own = s => s >= s0 && s < s1, W = [.86, .86, .83], Y = [.85, .58, .08], KERB = [.7, .69, .66], ry = s => { const d = path.dir(s); return Math.atan2(d[1], d[0]); };
+  const KIND = ['shophouse', 'apartment', 'office', 'lowrise'], own = s => s >= s0 && s < s1, W = [.86, .86, .83], Y = [.85, .58, .08], KERB = [.7, .69, .66], ry = s => { const d = path.dir(s); return Math.atan2(d[1], d[0]); };
   const strip = (geo, a, b, l, r, h, col, tile = 4) => {    // 沿路的一條帶狀面；l、r 是橫向位置
     a = Math.max(a, s0); b = Math.min(b, s1); if (b - a < .05) return;
     const k = Math.max(1, Math.ceil((b - a) / 5));
     for (let i = 0; i < k; i++) { const x = a + (b - a) * i / k, y = a + (b - a) * (i + 1) / k; geo.quad(V(path.pt(x, l), h), V(path.pt(x, r), h), V(path.pt(y, r), h), V(path.pt(y, l), h), UP, [l / tile, x / tile, r / tile, y / tile], col); }
   };
-  const kerb = (a, b, lat, h, col = KERB) => { a = Math.max(a, s0); b = Math.min(b, s1); if (b <= a) return; const k = Math.ceil((b - a) / 8), g = G.plain; for (let i = 0; i < k; i++) { const x = a + (b - a) * i / k, y = a + (b - a) * (i + 1) / k, p = path.pt(x, lat), c = path.pt(x, lat > 0 ? lat - 1 : lat + 1); g.quad(V(p, 0), V(path.pt(y, lat), 0), V(path.pt(y, lat), h), V(p, h), [c[0] - p[0], 0, p[1] - c[1]], undefined, col); } };
+  const kerb = (a, b, lat, h, col = KERB, h0 = 0, g = G.plain) => { a = Math.max(a, s0); b = Math.min(b, s1); if (b <= a) return; const k = Math.ceil((b - a) / 8); for (let i = 0; i < k; i++) { const x = a + (b - a) * i / k, y = a + (b - a) * (i + 1) / k, p = path.pt(x, lat), c = path.pt(x, lat > 0 ? lat - 1 : lat + 1); g.quad(V(p, h0), V(path.pt(y, lat), h0), V(path.pt(y, lat), h), V(p, h), [c[0] - p[0], 0, p[1] - c[1]], [x / 3, h0 / 3, y / 3, h / 3], col); } };
   const spot = (geo, s, lat, w, l, uv, h = .006, col = WHITE) => geo.quad(V(path.pt(s, lat - w / 2), h), V(path.pt(s, lat + w / 2), h), V(path.pt(s + l, lat + w / 2), h), V(path.pt(s + l, lat - w / 2), h), UP, uv, col);
   const edgeShade = (a, b, lat, w, h) => { a = Math.max(a, s0); b = Math.min(b, s1); if (b - a < .05) return; const k = Math.ceil((b - a) / 8); for (let i = 0; i < k; i++) { const x = a + (b - a) * i / k, y = a + (b - a) * (i + 1) / k; G.shade.quad(V(path.pt(x, lat), h), V(path.pt(y, lat), h), V(path.pt(y, lat + w), h), V(path.pt(x, lat + w), h), UP, [.53, 0, .99, 1]); } };   // 路緣旁的柔和暗影
   const side = (s, lat) => { const c = path.pt(s, lat), d = path.pt(s, lat > 0 ? lat - 1 : lat + 1); return [d[0] - c[0], c[1] - d[1]]; };   // 指向路面
   const clear = s => !crosses.some(c => s > c.a - 5 && s < c.b + 5);
   const species = s => ['round', 'palm', 'round', 'bloom'][Math.floor(random(Math.floor(s / 150) * 31 + Math.round(length))() * 4)];   // 每 150 公尺換一種行道樹
+
+
+  // ---- 國道、快速道路與橋：護欄、隔音牆、橋下或坡下的地面。地面高低看 OSM 標籤，景物看國土利用現況 ----
+  const CONC = [.7, .69, .65], RAIL = [.62, .64, .66], each = (a, b, step, f, off = 0) => { for (let s = Math.ceil(a / step) * step + off; s < b; s += step) if (own(s)) f(s); };
+  const parapet = (a, b, lat, d) => { kerb(a, b, lat, .92, CONC); const o = lat + d * .28; strip(G.plain, a, b, Math.min(lat, o), Math.max(lat, o), .92, CONC); kerb(a, b, lat + d * .12, 1.28, RAIL, 1.18, G.steel); each(a, b, 3, s => post(G, V(path.pt(s, lat + d * .14), .92), .32, .06, RAIL)); };
+  const guard = (a, b, lat, d) => { kerb(a, b, lat, .78, RAIL, .46, G.steel); each(a, b, 4, s => post(G, V(path.pt(s, lat + d * .1)), .8, .11, [.5, .52, .54])); };
+  // 中央：高架是兩道水泥護欄；平面是修剪過的矮樹籬，或水泥護欄加防眩板
+  const centre = (a, b, form) => {
+    strip(G.asphalt, a, b, -.75, 0, 0, undefined, 12); strip(G.asphalt, a, b, -MEDIAN, -MEDIAN + .6, 0, undefined, 12);
+    if (form.form === 'bridge') { parapet(a, b, -.8, -1); strip(G.plain, a, b, -MEDIAN + .6, -1.08, .02, [.05, .05, .055]); kerb(a, b, -MEDIAN + .75, .92, CONC); strip(G.plain, a, b, -MEDIAN + .5, -MEDIAN + .75, .92, CONC); return; }
+    if (random(Math.floor(a / 600) * 7 + 3)() < .6) { guard(a, b, -.8, -1); strip(G.grass, a, b, -MEDIAN + .6, -.8, .04, [.9, .9, .8], 3); const h = 1.05; kerb(a, b, -1.1, h, [.62, .78, .5], .04, G.grass); strip(G.grass, a, b, -MEDIAN + .95, -1.1, h, [.8, 1, .62], 3); }
+    else { kerb(a, b, -1.35, .9, CONC); strip(G.plain, a, b, -1.7, -1.35, .9, CONC); strip(G.plain, a, b, -MEDIAN + .6, -.75, .015, [.5, .5, .48]); each(a, b, 1.1, s => block(G.plain, V(path.pt(s, -1.52), .9), ry(s) + .5, .04, .62, .26, [.12, .36, .26])); }
+  };
+  const near = (s, side) => { let n = 0; for (const k of [-60, 0, 60]) n += landAt(trip, s + k, side, 0) === 'forest'; return n / 3; };
+  // 離護欄 x 公尺處的地面高度
+  const land = (s, side, x) => { const { h, bridge } = groundAt(trip, s), wild = near(s, side), wave = 9 + 7 * Math.sin(s / 140 + side) + 4 * Math.sin(s / 53 + side * 2), y0 = h < 0 ? -.05 * (1 - bridge) + h * bridge : -.05, P = [[.3, y0], [11, h], [42, h + wave * .3 * wild], [135, h + wave * 1.7 * wild]]; for (let i = 1; i < 4; i++) if (x <= P[i][0]) { const t = Math.max(0, (x - P[i - 1][0]) / (P[i][0] - P[i - 1][0])); return P[i - 1][1] + (P[i][1] - P[i - 1][1]) * t; } return P[3][1]; };
+  const SOIL = { forest: [.62, .74, .5], open: [1.05, 1, .8], farm: [[.95, 1.35, .55], [1.5, 1.4, .62], [1.05, .82, .55], [.8, 1.12, .55], [1.25, 1.3, .7]] };
+  const lifted = (y, f) => { for (const g of Object.values(G)) g.y = y; f(); for (const g of Object.values(G)) g.y = 0; };
+  // d：右側 1、左側 -1；e：護欄的橫向位置；fast：1 國道、0 市區的橋
+  const roadside = (a, b, q, form, d, e, fast) => {
+    const at = x => e + d * x, bridge = form.form === 'bridge', x0 = Math.max(a, s0), x1 = Math.min(b, s1); if (bridge || !fast) parapet(a, b, e, d); else guard(a, b, e, d); edgeShade(a, b, e, -d * .8, .008);
+    if (bridge) each(a, b, 45, s => strip(G.plain, s, s + .22, Math.min(0, e), Math.max(0, e), .013, [.07, .07, .075]));                                   // 伸縮縫
+    if (form.lit && fast) each(a, b, 42, s => { if (d > 0) lamp(G, V(path.pt(s, at(.45))), side(s, at(.45)), night); });
+    // 隔音牆：旁邊是建地時，部分路段才有
+    if (fast) for (let s = Math.floor(x0 / 60) * 60; s < x1; s += 60) if (landAt(trip, s + 30, d, 0) === 'built' && random(Math.floor(s / 240) * 11 + d)() < .62) { const A = Math.max(a, s), B = Math.min(b, s + 60), tone = [[.62, .72, .68], [.78, .77, .72], [.55, .64, .72]][Math.floor(random(Math.floor(s / 240))() * 3)]; kerb(A, B, at(.35), 2.5, tone, .3, G.sheet); kerb(A, B, at(.36), 3.7, [.5, .62, .66], 2.5, G.gloss); each(A, B, 4, k => post(G, V(path.pt(k, at(.3))), 3.8, .16, [.5, .54, .54])); }
+    if (x1 - x0 < .05) return;
+    for (let s = x0; s < x1; s = Math.min(x1, s + 15)) {
+      const n = Math.min(x1, s + 15), m = (s + n) / 2, R = [.3, 11, 42, 135];
+      for (let i = 0; i < 3; i++) {
+        const kind = i ? landAt(trip, m, d, i - 1) : 'slope', c = x => [V(path.pt(s, at(x)), land(s, d, x)), V(path.pt(n, at(x)), land(n, d, x))], [p, r] = c(R[i]), [u, v] = c(R[i + 1]), geo = kind === 'built' ? G.wall : kind === 'water' ? G.water : G.grass, parcel = random(Math.floor(m / 45) * 17 + i * 5 + d)();
+        geo.quad(p, r, v, u, UP, [s / 4, R[i] / 4, n / 4, R[i + 1] / 4], kind === 'farm' ? SOIL.farm[Math.floor(parcel * 5)] : kind === 'built' ? [.6, .58, .55] : kind === 'slope' ? [.95, .98, .82] : SOIL[kind] ?? WHITE);
+      }
+    }
+    each(a, b, 9, s => { for (const ring of [0, 1]) { const kind = landAt(trip, s, d, ring), lo = ring ? 46 : 15, x = lo + rnd() * (ring ? 40 : 24), n = kind === 'forest' ? 2 : rnd() < (kind === 'farm' ? .1 : kind === 'open' ? .28 : .14) ? 1 : 0; for (let i = 0; i < n; i++) { const o = x + i * (6 + rnd() * 8); tree(G, V(path.pt(s + rnd() * 6, at(o)), land(s, d, o)), rnd() < .85 ? 'round' : 'bloom', (kind === 'forest' ? 1.5 : 1.1) + rnd() * .9, rnd); } } });   // 樹都在護欄外 15 公尺以上
+    let last = -1; for (const [ring, off] of [[0, 17], [0, 37], [1, 62]]) each(a, b, 19, s => { const kind = landAt(trip, s, d, ring), p = path.pt(s, at(off + 7)); if (!(kind === 'built' ? rnd() < .82 : kind === 'farm' && rnd() < .05) || onRoute(trip, p, 9, s)) return; let k = Math.floor(rnd() * 4); if (k === last) k = (k + 1) % 4; last = k; const w = 11 + rnd() * 6, A = path.pt(s, at(off)), B = path.pt(s + w, at(off)), l = Math.hypot(B[0] - A[0], B[1] - A[1]) || 1, t = [(B[0] - A[0]) / l, (B[1] - A[1]) / l], r = [t[1] * d, -t[0] * d];
+      lifted(land(s + w / 2, d, off + 5) - .1, () => buildLot(G, null, { kind: kind === 'farm' ? 'lowrise' : KIND[k], style: Math.floor(rnd() * 7), tint: Math.floor(rnd() * 12), floors: kind === 'farm' ? 1 : [2, 4, 7, 1][k] + Math.floor(rnd() * 4), depth: 11, seed: Math.floor(rnd() * 99), shops: [null], corner: [true, true] }, (x, y) => [A[0] + t[0] * x + r[0] * y, A[1] + t[1] * x + r[1] * y], w, rnd, night)); }, ring * 7 + off % 9);
+  };
+  // 隧道：淺色側牆、拱頂、兩排燈；入口有洞門和山坡
+  const tube = (a, b, w, form, twoWay) => {
+    const L = -1.2, W1 = w + 1.6, c = (L + W1) / 2, r = (W1 - L) / 2, arc = [[L, 0], [L, 3]]; for (let i = 0; i <= 8; i++) { const t = Math.PI * (1 - i / 8); arc.push([c + r * Math.cos(t), 3 + 3.6 * Math.sin(t)]); } arc.push([W1, 3], [W1, 0]);
+    strip(G.asphalt, a, b, L, 0, 0, undefined, 12); strip(G.asphalt, a, b, w, W1, 0, undefined, 12); const P = (s, [x, y]) => V(path.pt(s, x), y);
+    for (let s = Math.max(a, s0); s < Math.min(b, s1); s += 6) { const n = Math.min(b, s1, s + 6), mid = P((s + n) / 2, [c, 2.5]); for (let i = 0; i < arc.length - 1; i++) { const p = P(s, arc[i]), u = P(n, arc[i]), v = P(n, arc[i + 1]), q = P(s, arc[i + 1]), low = arc[i][1] < 3.01 && arc[i + 1][1] < 3.01; G.wall.quad(p, u, v, q, [mid[0] - p[0], mid[1] - p[1], mid[2] - p[2]], [s / 4, i / 2, n / 4, (i + 1) / 2], low ? [.98, .97, .9] : [.42, .42, .42]); } }
+    each(a, b, 7, s => { for (const k of [-.55, .55]) { const x = c + r * k, e = Math.min(b, s + 4.2); G.light.quad(P(s, [x - .16, 5.75]), P(s, [x + .16, 5.75]), P(e, [x + .16, 5.75]), P(e, [x - .16, 5.75]), [0, -1, 0], undefined, [2.6, 2.2, 1.6]); } });
+    if (own(form.s) && Math.abs(a - form.s) < 1) { const f = path.dir(a), back = [-f[0], 0, f[1]], T = 9.4, F = (x, y) => P(a, [x, y]); for (let i = 1; i < arc.length - 2; i++) G.wall.quad(F(...arc[i]), F(...arc[i + 1]), F(arc[i + 1][0], T), F(arc[i][0], T), back, undefined, [.72, .7, .65]); for (const [x, y] of [[L - 26, L], [W1, W1 + 26]]) G.wall.quad(F(x, -.5), F(y, -.5), F(y, T), F(x, T), back, [0, 0, 6, 2], [.72, .7, .65]); if (twoWay) { const M = (x, y) => P(a - .08, [-MEDIAN - x, y]); for (let i = 2; i < arc.length - 3; i++) G.plain.quad(M(...arc[i]), M(...arc[i + 1]), M(arc[i + 1][0], 0), M(arc[i][0], 0), back, undefined, [.05, .05, .055]); }
+      for (const [x, y] of [[L - 70, L - 26], [W1 + 26, W1 + 70]]) G.grass.quad(F(x, -.5), F(y, -.5), F(y, T), F(x, T), back, [0, 0, 9, 2], [.62, .74, .5]);
+      const up = x => V(path.pt(a + 70, x), 34); G.grass.quad(F(L - 70, T), F(W1 + 70, T), up(W1 + 70), up(L - 70), UP, [0, 0, 30, 14], [.62, .74, .5]); for (let s = a + 3; s < a + 68; s += 7) for (let i = 0; i < 6; i++) { const x = L - 60 + (i + rnd()) / 6 * (W1 - L + 120); tree(G, V(path.pt(s, x), T + (s - a) / 70 * (34 - T)), 'round', 1.5 + rnd(), rnd); } }   // 山坡上的樹林
+  };
+  // 門架標誌：出口前 600 與 150 公尺；每 2.2 公里一座 ETC 門架
+  const gantry = (s, text) => {
+    const q = spanAt(trip, s); if (!own(s) || !q.fast || formAt(trip, s).form === 'tunnel') return; const l = q.opp === 'median' ? -1.5 : -1, r = q.width + 2.7, f = path.dir(s), P = (x, y) => V(path.pt(s, x), y), back = [-f[0], 0, f[1]], ry0 = Math.atan2(f[1], f[0]);
+    for (const x of [l, r]) post(G, P(x, 0), 7.4, .34, [.56, .58, .6]); for (const y of [6.3, 7.2]) { const m = P((l + r) / 2, y); block(G.steel, m, ry0, .22, .2, r - l, [.56, .58, .6]); } for (let x = l; x < r; x += 1.4) block(G.steel, P(x, 6.3), ry0, .1, 1, .1, [.56, .58, .6]);
+    const uv = text && signs.draw(text, '', '#0b6b4f'); if (uv) { const F = (x, y) => V(path.pt(s - .3, x), y); signs.geo.quad(F(r - 6.4, 5.7), F(r - .4, 5.7), F(r - .4, 7.95), F(r - 6.4, 7.95), back, uv[1]); } else if (!text) for (let i = 0; i < q.n; i++) block(G.plain, P(laneLat(q, i + 1), 5.8), ry0, .5, .45, .7, [.85, .86, .86]);
+  };
+  for (const t of trip.turns) if (t.dir) for (const [d, tail] of [[600, ' 600m'], [150, t.dir > 0 ? ' ↗' : ' ↖']]) if (!trip.turns.some(o => o.stop < t.stop && o.stop > t.stop - d)) gantry(t.stop - d, (t.name || '出口') + tail);   // 中間還有別的轉彎時不立，免得主線上出現匝道後的路名
+  for (let s = 1100; s < length; s += 2200) if (!trip.turns.some(t => Math.abs(t.stop - s) < 900)) gantry(s);
 
   // 道路：路口之間的路段
   const blocks = []; let from = -80;
@@ -42,31 +102,34 @@ function* buildChunk(trip, mats, index, night) {
     for (const q of spans) {
       const a0 = Math.max(ba, q === spans[0] ? -80 : q.s), b0 = Math.min(bb, q === spans.at(-1) ? length + 80 : q.end); if (b0 <= a0 || b0 < s0 || a0 > s1) continue;
       const L = q.leftWidth, sw = sidewalk(q), w = q.width, wide = sw > 3, tone = .9 + random(Math.round(q.s) + 3)() * .16, road = [tone, tone, tone * 1.01];
-      for (const [a, b, twin] of twinRuns(trip, q, a0, b0)) {
+      for (const [a, b, twin, form] of twinRuns(trip, q, a0, b0).flatMap(([a, b, t]) => cutForms(trip, a, b).map(([x, y, f]) => [x, y, t, f]))) {
         if (b < s0 || a > s1) continue;
-        const stop = next.major && Math.abs(b - bb) < .1, left = twin === 2 ? 'none' : q.opp, X = twin === 2 ? 0 : -L;
+        const tunnel = form.form === 'tunnel', open = q.fast || form.form !== 'ground', stop = next.major && Math.abs(b - bb) < .1, left = twin === 2 || tunnel ? 'none' : q.opp, X = twin === 2 || tunnel ? 0 : -L;
         if (X < 0) strip(G.asphalt, a, b, X, 0, 0, road, 12); if (q.island) strip(G.asphalt, a, b, q.island * LW, q.island * LW + ISLAND, 0, road, 12);
         const worn = [[0, 1.03], [.5, .93], [.85, .86], [1.2, .95], [1.6, 1], [2, .95], [2.35, .86], [2.7, .93], [LW, 1.03]];   // 車道內兩條車輪壓過的暗痕
         for (let i = 1; i <= q.n; i++) for (let j = 0; j < worn.length - 1; j++) { const x = laneLat(q, i) - LW / 2, m = road.map(v => v * worn[j][1]), n = road.map(v => v * worn[j + 1][1]); strip(G.asphalt, a, b, x + worn[j][0], x + worn[j + 1][0], 0, [m, n, n, m], 12); }
-        if (left === 'median') {
+        if (tunnel) tube(a, b, w, form, q.opp === 'median');
+        if (left === 'median' && open) centre(a, b, form);
+        if (left === 'median' && !open) {
           strip(G.grass, a, b, -MEDIAN + .25, -.25, .2, [1.05, 1.05, .95], 3); kerb(a, b, -.02, .2); edgeShade(a, b, 0, .6, .008); edgeShade(a, b, -MEDIAN, -.6, .008); for (const x of [-MEDIAN, -.25]) strip(G.plain, a, b, x, x + .25, .2, KERB); kerb(a, b, -MEDIAN, .2);
           for (let s = Math.ceil(a / 9) * 9; s < b - 6; s += 9) if (own(s) && !q.fast) { if (s / 9 % 2) tree(G, V(path.pt(s, -MEDIAN / 2), .18), 'shrub', .8 + rnd() * .35, rnd); else tree(G, V(path.pt(s, -MEDIAN / 2), .18), species(s + 75), .74 + rnd() * .22, rnd); }
         }
         if (q.island) { const x = q.island * LW; strip(G.grass, a, b, x + .5, x + ISLAND - .5, .2, WHITE, 3); for (const k of [x + .25, x + ISLAND - .5]) strip(G.plain, a, b, k, k + .25, .2, KERB); kerb(a, b, x + .25, .2); for (let s = Math.ceil(a / 12) * 12; s < b - 6; s += 12) if (own(s)) tree(G, V(path.pt(s, x + ISLAND / 2), .18), 'palm', .95 + rnd() * .2, rnd); }
         for (const d of [1, -1]) {
-          if (d < 0 && twin) continue;
+          if (tunnel || d < 0 && twin) continue;
           const e = d > 0 ? w : -L, at = x => e + d * x;
-          if (q.fast) { kerb(a, b, at(.35), .85, [.74, .74, .72]); strip(G.plain, a, b, Math.min(at(.35), at(.7)), Math.max(at(.35), at(.7)), .85, [.74, .74, .72]); strip(G.grass, a, b, Math.min(at(.7), at(34)), Math.max(at(.7), at(34)), .02, WHITE, 6); for (let s = Math.ceil(a / 11) * 11; s < b; s += 11) if (own(s) && rnd() < .6) tree(G, V(path.pt(s, at(6 + rnd() * 16))), rnd() < .7 ? 'round' : 'bloom', 1.2 + rnd() * .8, rnd); if (d > 0) for (let s = Math.ceil(a / 36) * 36; s < b; s += 36) if (own(s)) lamp(G, V(path.pt(s, at(.5))), side(s, at(.5)), night); continue; }
+          if (q.fast) { strip(G.asphalt, a, b, Math.min(e, at(2.4)), Math.max(e, at(2.4)), 0, road, 12); roadside(a, b, q, form, d, at(2.4), 1); continue; }
           strip(G.paving, a, b, Math.min(at(.18), at(sw)), Math.max(at(.18), at(sw)), .15, WHITE, 4); strip(G.plain, a, b, Math.min(e, at(.18)), Math.max(e, at(.18)), .15, KERB); kerb(a, b, e, .15);
           edgeShade(a, b, e, -d * .7, .008); strip(G.wall, a, b, Math.min(e, at(-.13)), Math.max(e, at(-.13)), .004, [.72, .71, .68], 3);          // 側溝與路緣陰影
           for (let s = Math.ceil(a / 14) * 14 + 9; s < b - 3; s += 14) if (own(s)) for (let i = 0; i < 6; i++) spot(G.plain, s + i * .11, at(-.2), .3, .06, undefined, .012, [.06, .06, .065]);          // 排水孔
           if (wide) { strip(G.plain, a, b, Math.min(at(2.3), at(2.62)), Math.max(at(2.3), at(2.62)), .154, [.62, .43, .1]); for (let s = Math.ceil(a / 13) * 13 + 3; s < b - 4; s += 13) if (own(s) && rnd() < .42) person(G, V(path.pt(s, at(1.9 + rnd() * 1.4)), .15), ry(s) + (rnd() < .5 ? 0 : Math.PI) + rnd() * .3, rnd); }          // 導盲磚與行人
-          if (wide) for (let s = Math.ceil(a / 15) * 15 + 6; s < b - 7; s += 15) if (own(s) && rnd() < .85) { const p = V(path.pt(s, at(.95)), .15); tree(G, p, species(s), .66 + rnd() * .24, rnd); spot(G.grass, s - .55, at(.95), 1.1, 1.1, [0, 0, .3, .3], .158, [.7, .62, .5]); }
+          if (open) roadside(a, b, q, form, d, e + d * sw, 0);
+          if (wide && !open) for (let s = Math.ceil(a / 15) * 15 + 6; s < b - 7; s += 15) if (own(s) && rnd() < .85) { const p = V(path.pt(s, at(.95)), .15); tree(G, p, species(s), .66 + rnd() * .24, rnd); spot(G.grass, s - .55, at(.95), 1.1, 1.1, [0, 0, .3, .3], .158, [.7, .62, .5]); }
           // 路燈（大路）或電線桿（小路）
           if (wide) { for (let s = Math.ceil(a / 26) * 26 + (d > 0 ? 0 : 13); s < b; s += 26) if (own(s) && clear(s)) lamp(G, V(path.pt(s, at(.5)), .15), side(s, at(.5)), night); }
-          else if (d < 0 || q.opp === 'none') { const poles = x => V(path.pt(x, at(.5))); for (let s = Math.ceil(a / 32) * 32; s < b; s += 32) if (own(s)) { pole(G, poles(s), ry(s)); if (night) lamp(G, poles(s), side(s, at(.5)), night); const A = poles(s), B = poles(s + 32); if (s + 32 < length) for (const [h, o] of [[8.15, -.8], [8.15, .8], [7.35, -.5], [7.35, .6], [6.4, 0]]) { const r = side(s, at(.5)); for (let i = 0; i < 6; i++) for (const t of [i / 6, (i + 1) / 6]) wires.push(A[0] + (B[0] - A[0]) * t + r[0] * o, h - 2.6 * t * (1 - t), A[2] + (B[2] - A[2]) * t + r[1] * o); } } }
-          for (let s = Math.ceil(a / 11) * 11 + 2; s < b - 5; s += 11) if (own(s) && clear(s) && rnd() < (wide ? .75 : .4)) furniture(G, V(path.pt(s, at(wide ? 1.05 : .75)), .15), ry(s), rnd);
-          if (d < 0 && q.opp === 'line' && !wide) for (let s = Math.ceil(a / 7) * 7; s < b - 8; s += 7) if (own(s) && clear(s) && rnd() < .4) vehicle(G, V(path.pt(s, -L + 1.05)), ry(s) + Math.PI, rnd);
+          else if (!open && (d < 0 || q.opp === 'none')) { const poles = x => V(path.pt(x, at(.5))); for (let s = Math.ceil(a / 32) * 32; s < b; s += 32) if (own(s)) { pole(G, poles(s), ry(s)); if (night) lamp(G, poles(s), side(s, at(.5)), night); const A = poles(s), B = poles(s + 32); if (s + 32 < length) for (const [h, o] of [[8.15, -.8], [8.15, .8], [7.35, -.5], [7.35, .6], [6.4, 0]]) { const r = side(s, at(.5)); for (let i = 0; i < 6; i++) for (const t of [i / 6, (i + 1) / 6]) wires.push(A[0] + (B[0] - A[0]) * t + r[0] * o, h - 2.6 * t * (1 - t), A[2] + (B[2] - A[2]) * t + r[1] * o); } } }
+          for (let s = Math.ceil(a / 11) * 11 + 2; s < b - 5; s += 11) if (!open && own(s) && clear(s) && rnd() < (wide ? .75 : .4)) furniture(G, V(path.pt(s, at(wide ? 1.05 : .75)), .15), ry(s), rnd);
+          if (d < 0 && q.opp === 'line' && !wide && !open) for (let s = Math.ceil(a / 7) * 7; s < b - 8; s += 7) if (own(s) && clear(s) && rnd() < .4) vehicle(G, V(path.pt(s, -L + 1.05)), ry(s) + Math.PI, rnd);
         }
         // 標線：車道虛線（停止線前 25 公尺改實線）、中央線、邊線
         const dash = lat => { const solid = stop ? b - 25 : b; for (let s = Math.ceil(a / 10) * 10; s < solid; s += 10) strip(G.paint, s, Math.min(s + 4, solid), lat - .06, lat + .06, .01, W); if (stop) strip(G.paint, Math.max(a, solid), b - .5, lat - .06, lat + .06, .01, W); };
@@ -85,9 +148,9 @@ function* buildChunk(trip, mats, index, night) {
       }
     }
   }
+  if (trip.open) for (const [a, b, f] of cutForms(trip, s0, s1)) if (!f.fast && f.form === 'ground') strip(G.plain, a, b, -95, 95, -.1, [.5, .48, .45]);   // 有高架的路線，市區段自己鋪地面
   yield;
   // 路口鋪面、橫向道路與它旁邊的房子
-  const KIND = ['shophouse', 'apartment', 'office', 'lowrise'];
   for (const c of crosses) {
     if (c.b < s0 || c.a > s1) continue;
     const q = spanAt(trip, c.a - 1), q2 = spanAt(trip, c.b + 1), L = Math.max(q.leftWidth, q2.leftWidth), R = Math.max(q.width, q2.width), sw = sidewalk(q);
@@ -163,7 +226,10 @@ function backdrop() {                                       // 遠方天際線�
   const A = canvas(2048, 256), B = canvas(2048, 256), a = A.getContext('2d'), b = B.getContext('2d'), rnd = random(21);
   for (const [n, lo, hi, al] of [[120, 26, 92, .34], [120, 18, 70, .58], [130, 10, 44, .85]]) for (let i = 0; i < n; i++) { const w = 18 + rnd() * 34, h = lo + rnd() * rnd() * (hi - lo) * 1.6, x = rnd() * 2048; a.clearRect(x, 256 - h, w, h); b.clearRect(x, 256 - h, w, h); a.fillStyle = `rgba(255,255,255,${al})`; a.fillRect(x, 256 - h, w, h); if (rnd() < .3) a.fillRect(x + w * .3, 256 - h - 7, w * .4, 7); for (let u = x + 2; u < x + w - 2; u += 4) for (let v = 256 - h + 4; v < 254; v += 5) if (rnd() < .26) { b.fillStyle = `rgba(255,${190 + rnd() * 50 | 0},${120 + rnd() * 90 | 0},${(.2 + rnd() * .45) * al})`; b.fillRect(u, v, 1.4, 1.6); } }
   const g = new THREE.CylinderGeometry(440, 440, 128, 48, 1, true), mk = (c, o) => { const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: t, side: THREE.BackSide, transparent: true, depthWrite: false, fog: false, ...o })); m.renderOrder = -1; return m; };
-  return [mk(A, {}), mk(B, { blending: THREE.AdditiveBlending })];
+  // 遠山：三層稜線
+  const M = canvas(2048, 256), m = M.getContext('2d'); for (const [base, amp, al] of [[96, 52, .32], [66, 40, .5], [36, 26, .72]]) { const p = [rnd() * 6, rnd() * 6, rnd() * 6], f = u => base + amp * (.5 * Math.sin(u * 3 + p[0]) + .3 * Math.sin(u * 7 + p[1]) + .2 * Math.sin(u * 17 + p[2])) + 3 * Math.sin(u * 61); m.fillStyle = `rgba(255,255,255,${al})`; m.beginPath(); m.moveTo(0, 256); for (let x = 0; x <= 2048; x += 4) m.lineTo(x, 256 - f(x / 2048 * 6.28319)); m.lineTo(2048, 256); m.fill(); }
+  const H = mk(M, {}); H.scale.set(1.03, 1, 1.03); H.renderOrder = -1.5;
+  return [mk(A, {}), mk(B, { blending: THREE.AdditiveBlending }), H];
 }
 const LIGHT = {                                             // 白天低角度偏暖、高角度偏白；夜晚
   low: { top: 0x4f79ad, low: 0xf1c795, sun: 0xffa45c, power: 4.2, env: .95, fill: .7, haze: 0xc9b6a6, far: 0x9d98a3 }, high: { top: 0x1552ae, low: 0x9fc6ea, sun: 0xffefd8, power: 5, env: 1, fill: .75, haze: 0xb7cbdc, far: 0x8ba2b8 },
@@ -202,7 +268,7 @@ export function createScene(cv) {
   scene.add(car); scene.fog = new THREE.Fog(0xb7cbdc, 90, 430);
   const U = Object.fromEntries(['top', 'low', 'ground', 'sunCol', 'cloudHi', 'cloudLo'].map(k => [k, { value: new THREE.Color() }])); Object.assign(U, { sunDir: { value: new THREE.Vector3(0, 1, 0) }, disc: { value: 0 }, cloud: { value: 0 } });
   const sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 20), new THREE.ShaderMaterial({ ...SKY, uniforms: U, side: THREE.BackSide, depthWrite: false })); sky.renderOrder = -2;
-  const envScene = new THREE.Scene(); envScene.add(sky.clone()); const [far, farLights] = backdrop(); scene.add(sky, far, farLights); envScene.add(far.clone(), farLights.clone()); for (const o of envScene.children.slice(1)) o.position.y = 40;   // 玻璃也反射得到天際線
+  const envScene = new THREE.Scene(); envScene.add(sky.clone()); const [far, farLights, hills] = backdrop(); scene.add(sky, hills, far, farLights); envScene.add(far.clone(), farLights.clone()); for (const o of envScene.children.slice(1)) o.position.y = 40;   // 玻璃也反射得到天際線
   const sun = new THREE.DirectionalLight(0xffffff, 3); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0004; sun.shadow.normalBias = .04; sun.shadow.radius = 2.5;
   Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 1, far: 260 }); scene.add(sun, sun.target);
   const fill = new THREE.HemisphereLight(0xffffff, 0xffffff, .5); scene.add(fill);           // 補光：讓陰影裡仍看得到材質
@@ -219,7 +285,7 @@ export function createScene(cv) {
   let lastS = 0;
   const drive = (s, dt) => { if (Math.abs(s - lastS) > 60) for (const c of traffic) c.at = null; lastS = s; traffic.forEach((c, i) => {
     if (c.at == null || c.at < s - 40 || c.at > s + 330) c.at = c.at == null ? s + 24 + i * 40 : s + 250 + dice() * 70; if (traffic.some(o => o !== c && o.lane === c.lane && o.at != null && o.at < c.at && c.at - o.at < 12)) c.at += 14;
-    c.at -= (c.lane ? 8.4 : 10) * dt; const q = spanAt(trip, c.at), ok = c.at > 2 && c.at < trip.length - 2 && q.opp !== 'none' && sidewalk(q) > 3; c.group.visible = ok; if (!ok) return;
+    c.at -= (c.lane ? 8.4 : 10) * dt; const q = spanAt(trip, c.at), ok = c.at > 2 && c.at < trip.length - 2 && q.opp !== 'none' && sidewalk(q) > 3; c.group.visible = ok; if (!ok || formAt(trip, c.at).form === 'tunnel') { c.group.visible = false; return; }
     const p = trip.path.pt(c.at, -(q.opp === 'median' ? MEDIAN : 0) - (Math.min(c.lane, q.n - 1) + .5) * LW), d = trip.path.dir(c.at); c.group.position.set(p[0], .01, -p[1]); c.group.rotation.y = Math.atan2(d[1], d[0]) + Math.PI;
   }); };
   let trip = null, slow = 0, seen = 0, prev = 0, night = false, envMap = null; const sunDir = new THREE.Vector3(0, 1, 0);
@@ -227,7 +293,7 @@ export function createScene(cv) {
   const clear = () => { pending = null; for (const [k, g] of [...chunks]) drop(k, g); };
   const api = {
     renderer, chunks, get level() { return level; },
-    resize() { const b = cv.getBoundingClientRect(); renderer.setPixelRatio(Math.min([2, 2, 1.25, 1][level], devicePixelRatio || 1)); renderer.setSize(b.width, b.height, false); post?.size(cv.width, cv.height); camera.aspect = b.width / Math.max(1, b.height); camera.fov = camera.aspect < 1 ? 62 : 48; camera.updateProjectionMatrix(); },
+    resize() { const b = cv.getBoundingClientRect(); if (!b.width || !b.height) return; renderer.setPixelRatio(Math.min([2, 2, 1.25, 1][level], devicePixelRatio || 1)); renderer.setSize(b.width, b.height, false); post?.size(cv.width, cv.height); camera.aspect = b.width / Math.max(1, b.height); camera.fov = camera.aspect < 1 ? 62 : 48; camera.updateProjectionMatrix(); },
     load(t) { clear(); trip = t; for (const c of traffic) c.at = null; },
     // mode：auto 依現在時間與地點、day、night。回傳實際用的是不是夜晚
     light(mode, { lon, lat }) {
@@ -236,7 +302,7 @@ export function createScene(cv) {
       const C = key => { const c = new THREE.Color(night ? LIGHT.night[key] : LIGHT.low[key]); return night ? c : c.lerp(new THREE.Color(LIGHT.high[key]), k); }, num = key => night ? LIGHT.night[key] : LIGHT.low[key] + (LIGHT.high[key] - LIGHT.low[key]) * k;
       sunDir.set(Math.sin(az * r) * Math.cos(alt * r), Math.sin(alt * r), -Math.cos(az * r) * Math.cos(alt * r)); U.sunDir.value.copy(sunDir);
       U.top.value.copy(C('top')); U.low.value.copy(C('low')); U.sunCol.value.copy(C('sun')); U.ground.value.set(night ? 0x1a1a20 : 0x77746c); U.cloudHi.value.set(night ? 0x2b2c40 : 0xffffff); U.cloudLo.value.set(night ? 0x11131f : 0x9fb0c2); U.cloud.value = night ? .5 : .88;
-      sun.color.copy(C('sun')); sun.intensity = num('power'); scene.fog.color.copy(C('haze')); far.material.color.copy(C('far')); farLights.visible = night; renderer.toneMappingExposure = night ? 1.25 : 1.02;
+      sun.color.copy(C('sun')); sun.intensity = num('power'); scene.fog.color.copy(C('haze')); far.material.color.copy(C('far')); hills.material.color.copy(C('far')).lerp(new THREE.Color(night ? 0x0b1420 : 0x5f8a86), .45); farLights.visible = night; renderer.toneMappingExposure = night ? 1.25 : 1.02;
       fill.color.set(night ? 0x56648f : 0xe6edf4); fill.groundColor.set(night ? 0x9a6030 : 0xc4b8a2); fill.intensity = num('fill');
       const keep = [U.top.value.clone(), U.low.value.clone()]; for (const c of [U.top.value, U.low.value]) { const g = c.r * .3 + c.g * .59 + c.b * .11; c.lerp(new THREE.Color(g, g, g), night ? .2 : .55); }   // 環境光用較中性的天空，陰影不偏藍
       U.disc.value = 0; const pm = new THREE.PMREMGenerator(renderer); envMap?.dispose(); envMap = pm.fromScene(envScene, 0, 1, 1000); scene.environment = envMap.texture; scene.environmentIntensity = num('env'); pm.dispose(); U.top.value.copy(keep[0]); U.low.value.copy(keep[1]); U.disc.value = night ? 0 : 26;
@@ -246,7 +312,7 @@ export function createScene(cv) {
     },
     // 畫出里程 s 的畫面；sure = false 時車子變灰，代表車道是推估的
     render(s, sure = true, moving = false) {
-      if (!trip) return;
+      if (!trip || !cv.clientWidth) return;
       const first = Math.floor((s - BEHIND) / CHUNK), last = Math.floor(Math.min(s + AHEAD, trip.length + 70) / CHUNK);
       for (const [k, g] of [...chunks]) if (k < first || k > last) drop(k, g);
       // 第一次一口氣蓋完；行駛中每個畫面最多花 5 毫秒，一段街分幾個畫面蓋好，避免卡頓
@@ -262,7 +328,7 @@ export function createScene(cv) {
       car.position.set(p[0], 0, -p[1]); car.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); paint.color.set(sure ? 0xb3260f : 0x7d8288);
       const f = Math.hypot(look[0] - back[0], look[1] - back[1]) || 1, u = [(look[0] - back[0]) / f, (look[1] - back[1]) / f], far0 = camera.aspect < 1 ? 9.6 : 8.8;   // 鏡頭低而近，跟在車後
       camera.position.set(p[0] - u[0] * far0, 3.3, -p[1] + u[1] * far0); camera.lookAt(p[0] + u[0] * 12, 1.35, -p[1] - u[1] * 12);
-      for (const o of [sky, far, farLights]) o.position.set(camera.position.x, o === sky ? camera.position.y : 58, camera.position.z); floor.position.x = p[0]; floor.position.z = -p[1];
+      for (const o of [sky, far, farLights]) o.position.set(camera.position.x, o === sky ? camera.position.y : 58, camera.position.z); hills.position.set(camera.position.x, 60, camera.position.z); const wild = trip.open ? Math.min(1, [0, 80, 160].filter(k => spanAt(trip, s + k).fast).length / 2) : 0; far.material.opacity = 1 - .75 * wild; floor.position.y = trip.open ? Math.min(-.09, groundAt(trip, s).h - .5, groundAt(trip, s + 150).h - .5) : -.09; floor.position.x = p[0]; floor.position.z = -p[1];
       sun.target.position.set(p[0] + u[0] * 26, 0, -p[1] - u[1] * 26); sun.position.copy(sun.target.position).addScaledVector(sunDir, 130);
       if (level > 0 && shadowAt.distanceTo(sun.target.position) > 2.5) { shadowAt.copy(sun.target.position); renderer.shadowMap.needsUpdate = true; } else if (level > 0) { sun.target.position.copy(shadowAt); sun.position.copy(shadowAt).addScaledVector(sunDir, 130); }
       const tick = performance.now(); drive(s, moving ? Math.min(.1, (tick - prev) / 1000) : 0);

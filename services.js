@@ -35,13 +35,30 @@ export function prepend(route, point) {
 }
 
 const VALHALLA = 'https://valhalla1.openstreetmap.de/';
-const EDGE = ['names', 'way_id', 'lane_count', 'road_class', 'use', 'traversability', 'forward', 'roundabout', 'begin_shape_index', 'end_shape_index', 'end_heading'];
+const EDGE = ['names', 'way_id', 'lane_count', 'road_class', 'use', 'traversability', 'forward', 'roundabout', 'bridge', 'tunnel', 'begin_shape_index', 'end_shape_index', 'end_heading'];
 const ATTRS = [...EDGE.map(a => 'edge.' + a), ...['begin_heading', 'driveability', 'road_class', 'use'].map(a => 'node.intersecting_edge.' + a)];
 export async function fetchRoute(from, to) {
   const { trip } = await get(VALHALLA + 'route', JSON.stringify({ locations: [from, to].map(({ lon, lat, heading }) => ({ lon, lat, ...heading != null && { heading: (Math.round(heading) % 360 + 360) % 360, heading_tolerance: 60 } })), costing: 'auto' }));
   const { shape, maneuvers } = trip.legs[0];
   const { edges } = await get(VALHALLA + 'trace_attributes', JSON.stringify({ encoded_polyline: shape, costing: 'auto', shape_match: 'edge_walk', filters: { attributes: ATTRS, action: 'include' } }));
   return { shape: decode(shape), edges, maneuvers: maneuvers.map(m => ({ type: m.type, i: m.begin_shape_index, name: m.street_names?.find(n => /[一-鿿]/.test(n) && !/^[台臺]\d/.test(n)) ?? '' })) };
+}
+
+// 國土利用現況圖（國土測繪中心，免申請）：圖磚顏色 → farm 農地、forest 樹林、water 水面與魚塭、built 建地與公共建築、open 道路、公園與其他
+// 顏色是 2026-12 用全台 40 張圖磚逐色比對官方 9 個分類圖層得到的；沒列到的取最接近的顏色
+const LAND = Object.entries({
+  farm: 'abdc61 c6e696 63c03b 70864f 6b904b 4d6539 b9e17c', forest: '38a800 3a7a2a 2c7c0a 4aa225 4fbe0f 046c1f', water: '9ecaff a4d7f5 a6cdd5 7ad8fa 46d4ce 8affda',
+  built: 'fff429 ffc23d e4b419 e43e6a d8053d c500ff a58144 828282 d18809 ba6849 ecc153 f2d421 cab21a e47942 eb6c5a da81ff ff9f29 e39eff 93a1e8 a18bf6 d165eb a4afe8 f9e0a5 d88d67 ebbaff 7b9994 94acb0',
+  open: 'c0ae54 bc923e b0d326 c9ad89 9a8969 93ff2f acacf7 e9e984 cdcd5d f6abab e794a3 5f4c77 e60000 ff7878 ff14a5 a3708d c58298 815e82 e977d2 8151d4 d76d78 875777 b0579e af6278 a3263c 9c9c9c cccccc',
+}).flatMap(([kind, list]) => list.split(' ').map(h => [kind, ...[0, 2, 4].map(k => parseInt(h.slice(k, k + 2), 16))]));
+export function landKind(r, g, b) { let best = 'open', min = 1e9; for (const [kind, x, y, z] of LAND) { const e = (x - r) ** 2 + (y - g) ** 2 + (z - b) ** 2; if (e < min) { min = e; best = kind; } } return best; }
+export async function landUse(points) {
+  const n = 2 ** 16, tiles = new Map(), out = points.map(() => null); let miss = 0;
+  points.forEach(([lon, lat], i) => { const X = (lon + 180) / 360 * n, Y = (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n, x = Math.floor(X), y = Math.floor(Y), key = y + '/' + x; if (!tiles.has(key)) tiles.set(key, []); tiles.get(key).push([i, (Math.floor((Y - y) * 256) * 256 + Math.floor((X - x) * 256)) * 4]); });
+  const load = key => new Promise(ok => { const i = new Image(), t = setTimeout(() => ok(null), 12000); i.crossOrigin = 'anonymous'; i.onload = () => { clearTimeout(t); const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(i, 0, 0); ok(g.getImageData(0, 0, 256, 256).data); }; i.onerror = () => { clearTimeout(t); ok(null); }; i.src = 'https://wmts.nlsc.gov.tw/wmts/LUIMAP/default/GoogleMapsCompatible/16/' + key; });
+  const jobs = [...tiles];                                  // 同時最多 8 張，讀完就放掉；失敗超過 8 張就不再試
+  await Promise.all(Array.from({ length: 8 }, async () => { for (let job; miss <= 8 && (job = jobs.shift());) { const d = await load(job[0]); if (!d) miss++; else for (const [i, k] of job[1]) out[i] = d[k + 3] < 128 ? 'open' : landKind(d[k], d[k + 1], d[k + 2]); } }));
+  return out;
 }
 
 // 路上每條 way 的標籤（車道數、箭頭）和沿路 40 公尺內有名字的店家

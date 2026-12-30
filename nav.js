@@ -134,10 +134,26 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [] }, lab
   }
 
   planLanes(spans, crossAt);
-  const trip = { path, length, spans, crosses, turns, crossAt, islands: islands.filter(o => o.r > 2 && o.r < 80) };
+  const forms = readForms(edges, tags, path);
+  const trip = { forms, open: forms.some(f => f.fast || f.form !== 'ground'), path, length, spans, crosses, turns, crossAt, islands: islands.filter(o => o.r > 2 && o.r < 80) };
   trip.events = makeEvents(trip);
   trip.lots = makeLots(trip, pois);
   return trip;
+}
+
+// 路面和地面的高低：bridge 高架或橋、tunnel 隧道、bank 路堤、cut 路塹、ground 平面。資料來自 OSM 標籤
+function readForms(edges, tags, path) {
+  const yes = v => v && v !== 'no', raw = edges.map(e => { const t = tags[e.way_id] ?? {}, fast = ['motorway', 'trunk'].includes(e.road_class) || e.use === 'ramp';
+    return { s: path.S[e.begin_shape_index], end: path.S[e.end_shape_index], fast, lit: t.lit === 'yes', form: e.tunnel || yes(t.tunnel) ? 'tunnel' : e.bridge || yes(t.bridge) ? 'bridge' : fast && yes(t.embankment) ? 'bank' : fast && yes(t.cutting) ? 'cut' : 'ground' }; });
+  const join = list => list.reduce((out, f) => { const p = out.at(-1); if (p && p.form === f.form && p.fast === f.fast && p.lit === f.lit) p.end = f.end; else out.push({ ...f }); return out; }, []);
+  let out = join(raw); out.forEach((f, i) => { if (f.form === 'bridge' && !f.fast && f.end - f.s < 40) f.form = 'ground'; if (f.form !== 'bridge' && f.form !== 'tunnel' && f.fast && f.end - f.s < 60 && out[i - 1]?.form === 'bridge' && out[i + 1]?.form === 'bridge') f.form = 'bridge'; });   // 市區小橋當平面；兩段高架間的短空隙併入高架
+  return join(out);
+}
+export const formAt = (trip, s) => trip.forms.findLast(f => s >= f.s) ?? trip.forms[0];
+// 路旁地面比路面高多少（公尺，前後 40 公尺平滑），bridge：0–1 有多少比例是高架
+export function groundAt(trip, s) {
+  let h = 0, bridge = 0; for (let k = -3; k <= 3; k++) { const f = formAt(trip, s + k * 13); h += { bridge: f.fast ? -11 : -6, tunnel: 17, bank: -5, cut: 5.5, ground: f.fast ? -1.3 : 0 }[f.form] / 7; bridge += (f.form === 'bridge') / 7; }
+  return { h, bridge };
 }
 
 function applyLabel(path, segs, crosses, { LINE, SEG, CROSS }) {
@@ -324,7 +340,7 @@ function makeLots(trip, pois) {
         let w = kind[3] + rnd() * (kind[4] - kind[3]); if (left - w < 7) w = Math.min(left, kind[4] + 7);
         const mid = s + w / 2, lot = { s0: s, s1: s + w, side, kind: kind[0], corner: [s === begin, g.a - 1 - s - w < 7] }; s += w;   // corner：前後兩側是否面對路口
         const qs = [lot.s0, mid, lot.s1].map(x => spanAt(trip, x));
-        if (qs.some(x => x.fast)) continue;
+        if (qs.some(x => x.fast) || [lot.s0, mid, lot.s1].some(x => formAt(trip, x).form !== 'ground')) continue;   // 國道、橋上、隧道裡沒有街屋
         lot.lat = side > 0 ? Math.max(...qs.map(x => x.width + sidewalk(x))) : -Math.max(...qs.map(x => x.leftWidth + sidewalk(x)));
         lot.depth = 11 + rnd() * 4;
         const spot = x => path.pt(x, lot.lat + side * lot.depth / 2), c = spot(mid), gx = c[0] / 16, gy = c[1] / 16;

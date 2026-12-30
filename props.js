@@ -8,13 +8,13 @@ export const UP = [0, 1, 0], WHITE = [1, 1, 1];
 const mul = (c, k) => c.map(v => v * k), neg = v => v.map(x => -x);
 
 export class Geo {
-  p = []; n = []; u = []; c = []; i = [];
+  p = []; n = []; u = []; c = []; i = []; y = 0;            // y：之後加入的東西整批抬高多少（路旁地面比路面低或高時用）
   // face：希望面向的方向；col：一個顏色，或四個角各一個
   quad(a, b, c, d, face, uv = [0, 0, 1, 1], col = WHITE, normals) {
     const e = b.map((x, k) => x - a[k]), f = (d.every((x, k) => x === a[k]) ? c : d).map((x, k) => x - a[k]);   // d 和 a 同一點時是三角形
     let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]]; const l = Math.hypot(...n) || 1, flip = n[0] * face[0] + n[1] * face[1] + n[2] * face[2] < 0;
     n = n.map(x => x / l * (flip ? -1 : 1)); const k = this.p.length / 3; if (flip) uv = [uv[2], uv[1], uv[0], uv[3]];   // 反向的面把貼圖左右對調，招牌才不會反字
-    this.p.push(...a, ...b, ...c, ...d); if (normals) this.n.push(...normals.flat()); else this.n.push(...n, ...n, ...n, ...n);
+    for (const v of [a, b, c, d]) this.p.push(v[0], v[1] + this.y, v[2]); if (normals) this.n.push(...normals.flat()); else this.n.push(...n, ...n, ...n, ...n);
     this.u.push(uv[0], uv[1], uv[2], uv[1], uv[2], uv[3], uv[0], uv[3]); if (Array.isArray(col[0])) this.c.push(...col.flat()); else this.c.push(...col, ...col, ...col, ...col);
     this.i.push(...(flip ? [k, k + 2, k + 1, k, k + 3, k + 2] : [k, k + 1, k + 2, k, k + 2, k + 3]));
   }
@@ -22,12 +22,12 @@ export class Geo {
     const k = this.p.length / 3, P = g.attributes.position.array, N = g.attributes.normal.array, U = g.attributes.uv?.array, C = Math.cos(ry), S = Math.sin(ry);
     for (let j = 0; j < P.length; j += 3) {
       const a = P[j] * sx, b = P[j + 2] * sz, na = N[j] / sx, nb = N[j + 2] / sz, ny = N[j + 1] / sy, l = Math.hypot(na, nb, ny) || 1;
-      this.p.push(a * C + b * S + x, P[j + 1] * sy + y, -a * S + b * C + z); this.n.push((na * C + nb * S) / l, ny / l, (-na * S + nb * C) / l); this.c.push(...col); this.u.push(U ? U[j / 3 * 2] : 0, U ? U[j / 3 * 2 + 1] : 0);
+      this.p.push(a * C + b * S + x, P[j + 1] * sy + y + this.y, -a * S + b * C + z); this.n.push((na * C + nb * S) / l, ny / l, (-na * S + nb * C) / l); this.c.push(...col); this.u.push(U ? U[j / 3 * 2] : 0, U ? U[j / 3 * 2 + 1] : 0);
     }
     if (g.index) for (const v of g.index.array) this.i.push(k + v); else for (let j = 0; j < P.length / 3; j++) this.i.push(k + j);
   }
   tube(pts, radii, col, N = 7) {                            // 沿曲線的圓管（棕櫚樹幹）
-    const base = this.p.length / 3; pts.forEach((p, j) => { for (let i = 0; i <= N; i++) { const a = i / N * 6.28319; this.p.push(p[0] + Math.cos(a) * radii[j], p[1], p[2] + Math.sin(a) * radii[j]); this.n.push(Math.cos(a), 0, Math.sin(a)); this.u.push(i / N, j); this.c.push(...(Array.isArray(col[0]) ? col[j % col.length] : col)); } });
+    const base = this.p.length / 3; pts.forEach((p, j) => { for (let i = 0; i <= N; i++) { const a = i / N * 6.28319; this.p.push(p[0] + Math.cos(a) * radii[j], p[1] + this.y, p[2] + Math.sin(a) * radii[j]); this.n.push(Math.cos(a), 0, Math.sin(a)); this.u.push(i / N, j); this.c.push(...(Array.isArray(col[0]) ? col[j % col.length] : col)); } });
     for (let j = 0; j < pts.length - 1; j++) for (let i = 0; i < N; i++) { const a = base + j * (N + 1) + i, b = a + N + 1; this.i.push(a, b, a + 1, a + 1, b, b + 1); }
   }
   mesh(mat, cast, receive = true) {
@@ -247,6 +247,8 @@ export function buildLot(G, signs, lot, at, w, rnd, night) {
 }
 
 // ---- 路邊設施 ----
+export const post = (G, [x, y, z], h, w, col, geo = G.steel) => geo.add(ROD, { x, y: y + h / 2, z, sx: w, sz: w, sy: h }, col);
+export const block = (geo, [x, y, z], ry, sx, sy, sz, col) => geo.add(BOX, { x, y: y + sy / 2, z, ry, sx, sy, sz }, col);
 export function lamp(G, p, toRoad, night) {                 // toRoad：指向路面的水平單位向量
   contact(G, p, .38, .38);
   const [x, , z] = p, [a, b] = toRoad, H = 7.6, reach = 2; G.steel.add(TAPER, { x, y: H / 2, z, sx: .17, sz: .17, sy: H }, [.5, .52, .54]);

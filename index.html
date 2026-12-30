@@ -83,13 +83,13 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
   <div class="bar run"><button id="voice" class="wide" aria-pressed="true">語音開</button><button id="light" class="wide" aria-label="光線">自動</button></div>
   <div class="bar trip"><input type="range" id="pos" min="0" value="0" aria-label="模擬位置"></div>
   <button id="again" class="trip">重選目的地</button>
-  <small class="info search">按下規劃時，地址和起點會送到 ArcGIS 與 OpenStreetMap 的公開服務查詢；導航中離開路線時，會再送出當時位置重新規劃。</small>
+  <small class="info search">按下規劃時，地址和起點會送到 ArcGIS 與 OpenStreetMap 的公開服務查詢；導航中離開路線時，會再送出當時位置重新規劃。經過國道或橋時，會向國土測繪中心讀取沿線的土地利用圖。</small>
   <small class="info run">請由副駕操作，一切以現場標線、號誌為準。招牌：有店名的是 OSM 實際店家，只有類別的由程式產生。<br>© OpenStreetMap contributors · Valhalla · Powered by Esri · 國土測繪中心</small>
 </section>
 <script type="module">
 import { LINE, SEG, CROSS, PRESETS } from './lane.js';
 import { buildTrip, cue, laneAt, needReroute, readFix, simSpeed, spanAt } from './nav.js';
-import { geocode, fetchRoute, fetchStreet, meters, prepend } from './services.js';
+import { geocode, fetchRoute, fetchStreet, landUse, meters, prepend } from './services.js';
 const $ = id => document.getElementById(id), view = v => document.body.dataset.view = v;
 const status = (t, bad) => { for (const el of [$('status'), $('live')]) { if (el.textContent !== t) el.textContent = t; el.className = bad ? 'bad' : ''; } };
 const toTop = () => scrollTo(0, 0), toPanel = () => $('panel').scrollIntoView();
@@ -114,7 +114,13 @@ async function busy(work) {
   $('plan').disabled = false;
 }
 function use(route) { trip = buildTrip({ ...route, ...known }, { LINE, SEG, CROSS }); trip.dots = Array.from({ length: Math.ceil(trip.length / 6) + 1 }, (_, i) => trip.path.at(Math.min(i * 6, trip.length)));
-  $('pos').max = Math.floor(trip.length); document.body.classList.add('on'); shine(); world?.load(trip); }
+  $('pos').max = Math.floor(trip.length); document.body.classList.add('on'); world?.resize(); shine(); world?.load(trip); if (trip.open) survey(trip); }
+// 國道與橋的兩側：每 60 公尺查一次土地利用（右近、右遠、左近、左遠），查到後重畫；查不到就用程式變化
+async function survey(t) {
+  const spots = []; for (let s = 0; s <= t.length + 60; s += 60) for (const x of [55, 105, -70, -120]) { const [lon, lat] = t.path.lonlat(Math.min(s, t.length)), d = t.path.dir(s); spots.push([lon + d[1] * x / 100800, lat - d[0] * x / 111195]); }
+  const got = await landUse(spots).catch(() => []); if (t !== trip || !got.some(Boolean)) return;
+  t.land = Array.from({ length: spots.length / 4 }, (_, i) => got.slice(i * 4, i * 4 + 4)); world?.load(t); paint();
+}
 const learn = street => { known = { tags: { ...known.tags, ...street.tags }, pois: street.pois }; };
 async function go(from, to) {
   job++; $('picks').replaceChildren(); status('規劃路線中…');

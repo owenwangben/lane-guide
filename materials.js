@@ -220,6 +220,7 @@ export function makeMaterials(renderer, scale) {
     plain: flat({ roughness: .72, metalness: .04 }), gloss: flat({ roughness: .24, metalness: .35 }), steel: flat({ roughness: .24, metalness: .95 }),
     paint: flat({ roughness: .6, map: worn(), alphaTest: .5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     puddle: new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: .03, metalness: .15, transparent: true, opacity: .72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    water: new THREE.MeshStandardMaterial({ color: 0x35525a, roughness: .08, metalness: .2 }),
     light: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
   };
   FACADES.forEach((f, i) => { M['facade' + i] = surface(512, 512, [1.6, 1, 1.2, 1.6, 1.6, 1.4, 1.6][i], f, { glow: [0, 1.5] }); });

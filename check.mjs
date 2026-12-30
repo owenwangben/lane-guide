@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, SEG, CROSS } from './lane.js';
-import { allowedLanes, buildTrip, cue, carLat, carPoint, laneAt, makePath, needReroute, onRoute, readFix, simSpeed, spanAt, sunAt } from './nav.js';
+import { landKind } from './services.js';
+import { allowedLanes, buildTrip, cue, carLat, carPoint, formAt, groundAt, laneAt, makePath, needReroute, onRoute, readFix, simSpeed, spanAt, sunAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
 const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, { LINE, SEG, CROSS })]));
@@ -49,6 +50,15 @@ const one = tags => buildTrip({ shape: [[121.5, 25], [121.51, 25]], edges: [{ ..
 assert.equal(one({ lanes: '4' }).n, 2); assert.equal(one({}).src, 'guess');
 assert.notEqual(one({ oneway: 'yes', lanes: '3', 'bus:lanes': 'yes|designated|yes' }).lane, 2);
 assert.deepEqual(one({ oneway: 'yes', 'turn:lanes': 'left|through|through;right' }).arrows, ['↰', '↑', '↑↱']);
+
+// 高低型態：高架、隧道、平面照標籤分開；高架下的地面比路面低，隧道上方有山；市區短橋當平面
+const road = (list, kind = 'motorway') => buildTrip({ shape: list.concat(0).map((_, i) => [121.5 + i * .005, 25]), edges: list.map((x, i) => ({ ...edge, traversability: 'forward', road_class: kind, way_id: i + 1, begin_shape_index: i, end_shape_index: i + 1, ...x })), maneuvers: [], tags: { 4: { embankment: 'yes' } } });
+const high = road([{ bridge: true }, {}, { tunnel: true }, {}]), mid = i => (high.forms[i].s + high.forms[i].end) / 2;
+assert.deepEqual(high.forms.map(f => f.form), ['bridge', 'ground', 'tunnel', 'bank']); assert(high.open && high.lots.length === 0, '國道旁沒有街屋');
+assert(groundAt(high, mid(0)).h < -10 && groundAt(high, mid(2)).h > 15 && groundAt(high, mid(3)).h < -4); assert.equal(formAt(high, mid(2)).form, 'tunnel');
+assert(!road([{}, {}], 'primary').open, '一般市區路線不受影響');
+// 土地利用顏色：阿里山與雪山是森林，不能判成農地
+for (const [c, kind] of [[[58, 122, 42], 'forest'], [[44, 124, 10], 'forest'], [[198, 230, 150], 'farm'], [[158, 202, 255], 'water'], [[255, 244, 41], 'built'], [[230, 0, 0], 'open']]) assert.equal(landKind(...c), kind, '土地利用 ' + c);
 
 // GPS
 const t = trips.p0, path = makePath(LINE), [lon, lat] = LINE[30], fix = { longitude: lon, latitude: lat + 10 / 111195, accuracy: 8, heading: 85, speed: 10 };
