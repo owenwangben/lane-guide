@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, SEG, CROSS } from './lane.js';
 import { landKind } from './services.js';
-import { allowedLanes, buildTrip, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, makePath, needReroute, onRoute, readFix, rightAt, signalAt, simSpeed, skip, spanAt, sunAt } from './nav.js';
+import { allowedLanes, blocked, buildTrip, chase, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, lotAt, makePath, nearTrack, needReroute, onRoute, random, readFix, rightAt, signalAt, simSpeed, skip, spanAt, stepTraffic, sunAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
 const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, { LINE, SEG, CROSS })]));
@@ -25,7 +25,7 @@ for (const [id, t] of Object.entries(trips)) {
   assert(t.events.every((e, i) => e.text && !/undefined|NaN/.test(e.text) && (!i || e.s >= t.events[i - 1].s)), `${id} 提示錯誤`);
   const spots = t.lots.map(l => [l.s0 + 1, (l.s0 + l.s1) / 2, l.s1 - 1].map(x => t.path.pt(x, l.lat + l.side * l.depth / 2)));
   t.lots.forEach((l, i) => {
-    assert(!spots[i].some(p => onRoute(t, p, l.depth / 2 - 2.5, l.s0)), `${id} 房子蓋在路上`);
+    const f = lotAt(t.path, l); assert(!blocked(t, f.at, f.w, l.depth), `${id} 房子蓋在路上`);
     assert(!spots.some((o, j) => j < i && Math.hypot(o[1][0] - spots[i][1][0], o[1][1] - spots[i][1][1]) < 8.9), `${id} 房子重疊`);
   });
 }
@@ -75,6 +75,18 @@ let on = ramp({ begin_heading: 285, use: 'ramp' }, [2, 3]); assert.deepEqual([on
 const right = trips.p2, bend = right.turns.find(t => t.dir > 0); assert.deepEqual([bend.stop - 60, bend.stop - 20, bend.s, bend.s + 20].map(s => signalAt(right, s)), [0, 1, 1, 0], '右轉方向燈');
 assert.equal(signalAt(trips.p1, trips.p1.turns[0].stop - 10), -1, '左轉方向燈');
 near(skip(right, 200, 10), 300, 1, '快進 10 秒'); near(skip(right, skip(right, 400, 10), -10), 400, 3, '快進再快退'); assert.equal(skip(right, 5, -10), 0); assert.equal(skip(right, right.length - 3, 10), right.length);
+
+// 不能撞：對向車不碰到示範車、不上圓環中央島；鏡頭一直在路面上方，不退進房子
+for (const [id, t] of Object.entries(trips)) {
+  const cars = Array.from({ length: 7 }, (_, i) => ({ lane: i % 2, at: null })), dice = random(99); let met = 0;
+  for (let s = 0; s < t.length - 1; s += simSpeed(t, s) * .2) {
+    const me = carPoint(t, s);
+    for (const { p, show } of stepTraffic(t, cars, s, .2, dice)) if (show) { met++; assert(Math.hypot(p[0] - me[0], p[1] - me[1]) > 2.6, `${id} ${Math.round(s)}m 和對向車對撞`); assert(!t.islands.some(o => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) < o.r), id + ' 對向車開上中央島'); }
+    const { eye } = chase(t, s, 14.5); assert(onRoute(t, eye, .5) || nearTrack(t, eye, 1), `${id} ${Math.round(s)}m 鏡頭離開路面`); assert(Math.hypot(eye[0] - me[0], eye[1] - me[1]) > 6.9, `${id} ${Math.round(s)}m 鏡頭太近`);
+    assert(!t.islands.some(o => Math.hypot(me[0] - o.c[0], me[1] - o.c[1]) < o.r + 1), `${id} ${Math.round(s)}m 示範車開上中央島`);
+  }
+  if (t.length > 1500) assert(met > 0, id + ' 完全沒有對向車');
+}
 
 // GPS
 const t = trips.p0, path = makePath(LINE), [lon, lat] = LINE[30], fix = { longitude: lon, latitude: lat + 10 / 111195, accuracy: 8, heading: 85, speed: 10 };

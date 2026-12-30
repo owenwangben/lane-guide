@@ -70,7 +70,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
   turns.forEach((t, i) => {                                 // 圓環：比較進出方向，右轉要先靠外側
     const out = turns[i + 1]; if (t.type !== 26 || out?.type !== 27) return;
     const net = between(t.s - 25, out.s + 25); t.angle = out.angle = 0;
-    if (net > 35 && net < 150) { Object.assign(t, { verb: '圓環右轉', dir: 1, name: out.name }); out.drop = true; } else t.name = '';
+    if (net > 35 && net < 150) { Object.assign(t, { verb: '圓環右轉', dir: 1, name: out.name, exit: out.s }); out.drop = true; } else t.name = '';
   });
   turns = turns.filter(t => !t.drop);
 
@@ -92,7 +92,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
       if (Math.abs(rel) > 150) continue;                     // 對向車道
       const straight = Math.abs(rel) < 30;
       const real = arms.find(m => !m.used && Math.abs(m.s - s) < 3 && Math.abs(turnAngle(m.heading - x.begin_heading)) < 30); if (real) real.used = true;   // 有真實形狀就照著畫
-      crosses.push({ a: s - h, b: s + h, left: !straight && rel < 0, right: !straight && rel > 0, major: MAJOR.includes(x.road_class), arms: [{ s, heading: x.begin_heading, half: real ? Math.min(h, real.half + .5) : h, line: real?.line }] });
+      crosses.push({ a: s - h, b: s + h, left: !straight && rel < 0, right: !straight && rel > 0, major: MAJOR.includes(x.road_class), arms: [{ s, heading: x.begin_heading, half: real ? Math.min(h, real.half + .5) : h, line: real?.line ?? direct(path.at(s), x.begin_heading) }] });
     }
   });
 
@@ -149,7 +149,10 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
   planLanes(spans, crossAt);
   const forms = readForms(edges, tags, path);
   const trip = { forms, open: forms.some(f => f.fast || f.form !== 'ground'), path, length, spans, crosses, turns, crossAt, islands: islands.filter(o => o.r > 2 && o.r < 80) };
+  // 圓環右轉的曲線會切到中央島時（大圓環），改成沿著圓環開
+  for (const t of turns) if (t.exit) for (let s = t.s - 12, end = t.exit + 14; t.exit && s < end; s += 2) { const p = carPoint(trip, s); if (trip.islands.some(o => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) < o.r + 2)) t.exit = 0; }
   trip.ramps = makeRamps(trip, arms);
+  indexRoads(trip);
   trip.events = makeEvents(trip);
   trip.lots = makeLots(trip, pois, levels);
   return trip;
@@ -177,7 +180,7 @@ function linkSpans(spans, crossAt, joins) {
 // 路面右緣、左緣（含對向）、第 j 條車道線（0 是內側路緣）在里程 s 的橫向位置
 const grown = (q, s) => q.taper && s < q.s + q.taper ? ease((s - q.s) / q.taper) : 1;
 export const rightAt = (q, s) => { const t = grown(q, s); return t < 1 ? mix(q.prev.width, q.width, t) : q.width; };
-export const leftAt = (q, s) => { const t = grown(q, s); return t < 1 && q.prev.opp === q.opp ? mix(q.prev.leftWidth, q.leftWidth, t) : q.leftWidth; };
+export const leftAt = (q, s) => { const t = grown(q, s); return t < 1 && q.opp !== 'none' && q.prev.opp !== 'none' ? mix(q.prev.leftWidth, q.leftWidth, t) : q.leftWidth; };
 export const lineAt = (q, j, s) => { const t = grown(q, s); return t < 1 ? mix(clamp(j - q.shift, 0, q.prev.n) * LW, j * LW, t) : j * LW; };
 
 // OSM 的支線 → 從接上路線的那一點往外 130 公尺的真實形狀。flow：in 匯入、out 分出、both 雙向
@@ -199,6 +202,7 @@ function makeLine(P) {
   const raw = u => { let i = 1; while (i < P.length - 1 && T[i] < u) i++; const t = (u - T[i - 1]) / (T[i] - T[i - 1] || 1); return [mix(P[i - 1][0], P[i][0], t), mix(P[i - 1][1], P[i][1], t)]; };
   return { length: T.at(-1), at: (u, v) => { const a = raw(u - 3), b = raw(u + 3), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, p = raw(u); return [p[0] + (b[1] - a[1]) / l * v, p[1] - (b[0] - a[0]) / l * v]; } };
 }
+const direct = (o, heading) => makeLine([o, [o[0] + Math.sin(heading * RAD) * 130, o[1] + Math.cos(heading * RAD) * 130]]);   // 沒有真實形狀時的直路
 // 斜向匯入或分出的支線：每 5 公尺一點，記住里程和離路緣多遠。[a, b]：護欄與人行道要讓開的里程；[la, lb]：不能蓋房子的里程
 function makeRamps(trip, arms) {
   const { path } = trip, ramps = [];
@@ -215,6 +219,33 @@ function makeRamps(trip, arms) {
   return ramps;
 }
 export const onRamp = (trip, p, r) => trip.ramps.some(m => m.pts.some(o => Math.hypot(o.p[0] - p[0], o.p[1] - p[1]) < m.half + r));
+
+// ---- 路面與示範車軌跡的索引：蓋房子、鋪人行道、放東西、開對向車之前都要先查 ----
+const CELL = 16, cellOf = (x, y) => Math.floor(x / CELL) + ',' + Math.floor(y / CELL);
+function around(map, p, test) { const x = Math.floor(p[0] / CELL), y = Math.floor(p[1] / CELL); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const o of map.get((x + i) + ',' + (y + j)) ?? []) if (test(o)) return true; return false; }
+function indexRoads(trip) {
+  const { path, length } = trip, roads = trip.roads = new Map(), track = trip.track = new Map(), put = (map, x, y, o) => { const k = cellOf(x, y); if (!map.has(k)) map.set(k, []); const list = map.get(k); if (list.at(-1) !== o) list.push(o); };
+  const add = (c, d, lo, hi, s, from, to) => { const o = [c[0], c[1], d[0], d[1], lo, hi, s, from, to]; for (let v = lo; ; v = Math.min(hi, v + 8)) { put(roads, c[0] + d[1] * v, c[1] - d[0] * v, o); if (v >= hi) break; } };   // 一個橫斷面：中心、方向、左右範圍、里程（側向道路沒有）、同向車道的左右範圍
+  for (let s = -80, next; s <= length + 80; s = next) {      // 彎路外側要取密一點，才不會有空隙
+    const q = spanAt(trip, s), w = sidewalk(q), d = path.dir(s), e = path.dir(s + 5); next = s + (d[0] * e[0] + d[1] * e[1] < .995 ? 1.5 : 5); add(path.pt(s, 0), d, -leftAt(q, s) - w, rightAt(q, s) + w, s, 0, rightAt(q, s));
+  }
+  for (const { line, half } of [...trip.crosses.flatMap(c => c.arms), ...trip.ramps]) for (let u = 0; u <= 130; u += 5) { const a = line.at(u, 0), b = line.at(u + 1, 0); add(a, [b[0] - a[0], b[1] - a[1]], -half, half, undefined, -half, half); }
+  for (let s = -20; s <= length + 10; s += length > 5e4 ? 2 : 1) { const p = carPoint(trip, s); put(track, p[0], p[1], p); }
+}
+// p 點半徑 r 內有沒有碰到任何路面：整條路線（含人行道）、側向道路、匝道。r 可以是負的（容許壓到一點）
+export const onRoute = (trip, p, r) => around(trip.roads, p, ([x, y, a, b, lo, hi]) => { const u = (p[0] - x) * a + (p[1] - y) * b, v = (p[0] - x) * b - (p[1] - y) * a; return Math.abs(u) <= 2.6 + Math.max(0, r) && v > lo - r && v < hi + r; });
+const across = (p, [x, y, a, b]) => Math.abs((p[0] - x) * a + (p[1] - y) * b) <= 2.6 ? (p[0] - x) * b - (p[1] - y) * a : NaN;   // 在這個橫斷面上的橫向位置
+// p 點（屬於里程 s）是不是壓到別的路：路線其他段落的車道，或側向道路。人行道要讓開
+export const onOther = (trip, p, s) => around(trip.roads, p, o => { if (Math.abs(o[6] - s) < 40) return false; const v = across(p, o); return v > o[7] + .2 && v < o[8] - .2; });
+// p 點在路線其他段落的範圍內（含對向與人行道）
+const onOtherLeg = (trip, p, s) => around(trip.roads, p, o => { if (!(Math.abs(o[6] - s) > 40)) return false; const v = across(p, o); return v > o[4] && v < o[5]; });
+// p 點離示範車會走的軌跡不到 r 公尺
+export const nearTrack = (trip, p, r) => around(trip.track, p, o => Math.hypot(o[0] - p[0], o[1] - p[1]) < r);
+// 房子的占地有沒有壓到路。at(x, y)：沿正面 x、往後 y；容許壓到人行道 1 公尺（彎路上房子的正面是直的）
+export function blocked(trip, at, w, depth) {
+  for (let i = 0, n = Math.ceil(w / 3); i <= n; i++) for (let j = 0, m = Math.ceil(depth / 3); j <= m; j++) { const p = at(w * i / n, depth * j / m); if (onRoute(trip, p, -1) || nearTrack(trip, p, 2.2)) return true; }
+  return false;
+}
 
 // 路面和地面的高低：bridge 高架或橋、tunnel 隧道、bank 路堤、cut 路塹、ground 平面。資料來自 OSM 標籤
 function readForms(edges, tags, path) {
@@ -303,19 +334,23 @@ export function carLat(trip, s) {
   if (sharp(p.turn)) return s < p.turn.s ? was : lat;       // 轉彎由 carPoint 的曲線銜接
   return q.taper && (c?.from ?? q.lane) - q.shift === p.lane ? lat : mix(was, lat, ease((s - q.s) / q.ease));   // 路段交界平滑銜接
 }
+// 從里程 s0（橫向 la）到 s1（橫向 lb）的平順曲線：控制點在兩端切線的交點
+function arc(path, s, s0, s1, la, lb) {
+  const A = path.pt(s0, la), B = path.pt(s1, lb), u = path.dir(s0), v = path.dir(s1), det = u[0] * v[1] - u[1] * v[0], k = Math.abs(det) < 0.2 ? 0 : ((B[0] - A[0]) * v[1] - (B[1] - A[1]) * v[0]) / det;
+  const C = k > 0 ? [A[0] + u[0] * k, A[1] + u[1] * k] : [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], w = (s - s0) / (s1 - s0);
+  return [0, 1].map(j => (1 - w) ** 2 * A[j] + 2 * w * (1 - w) * C[j] + w * w * B[j]);
+}
 // 示範車的位置：轉彎處用曲線接起轉彎前後的車道
 export function carPoint(trip, s) {
   const { path } = trip;
   for (const t of trip.turns) {
+    if (t.exit && s > t.s - 14 && s < t.exit + 16) return arc(path, s, t.s - 14, t.exit + 16, carLat(trip, t.s - 14), carLat(trip, t.exit + 16));   // 圓環右轉：從入口平順接到出口
     if (!t.dir || !sharp(t) || Math.abs(s - t.s) > 30) continue;
     const i = trip.spans.findIndex(q => q.s >= t.stop - 0.5 && q.s > 0), before = trip.spans[Math.max(0, i - 1)], after = trip.spans[i] ?? before;
     const la = laneLat(before, before.lane), lb = after.enter ? laneLat(after, after.enter) : laneLat(after, after.lane);
     const d = Math.min(28, Math.max(t.dir > 0 ? 11 : 14, 6 + t.dir * (la + path.shift(t.s - 20)), 6 + t.dir * (lb + path.shift(t.s + 20))));
     if (Math.abs(s - t.s) >= d) continue;
-    const A = path.pt(t.s - d, la), B = path.pt(t.s + d, lb), u = path.dir(t.s - d), v = path.dir(t.s + d);
-    const det = u[0] * v[1] - u[1] * v[0], k = Math.abs(det) < 0.2 ? 0 : ((B[0] - A[0]) * v[1] - (B[1] - A[1]) * v[0]) / det;
-    const C = k > 0 ? [A[0] + u[0] * k, A[1] + u[1] * k] : [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], w = (s - t.s + d) / (2 * d);
-    return [0, 1].map(j => (1 - w) ** 2 * A[j] + 2 * w * (1 - w) * C[j] + w * w * B[j]);
+    return arc(path, s, t.s - d, t.s + d, la, lb);
   }
   return path.pt(s, carLat(trip, s));
 }
@@ -379,9 +414,30 @@ export function simSpeed(trip, s) {
 export function skip(trip, s, sec) { for (let t = Math.abs(sec); t > .05; t -= .1) s += simSpeed(trip, s) * Math.sign(sec) * .1; return clamp(s, 0, trip.length); }
 // 方向燈：-1 左、1 右、0 不打。轉彎前 30 公尺（國道 100 公尺）打到轉完；換車道時從 20 公尺前打到換完
 export function signalAt(trip, s) {
-  const t = trip.turns.find(t => t.dir && s > t.stop - (spanAt(trip, t.stop - 1).fast ? 100 : 30) && s < t.s + 14); if (t) return t.dir;
+  const t = trip.turns.find(t => t.dir && s > t.stop - (spanAt(trip, t.stop - 1).fast ? 100 : 30) && s < (t.exit || t.s) + 14); if (t) return t.dir;
   for (const q of [spanAt(trip, s), spanAt(trip, s + 20)]) { const c = q.change; if (c && s > c.s - 20 && s < c.s + c.len) return Math.sign(q.lane - c.from); }
   return 0;
+}
+// ---- 對向來車（裝飾）----
+// cars：[{ lane, at }]，at 是里程，往小的方向開。只在示範車的這段直路和下一段出現；下一段的車停在路口等，不跟著路線轉彎
+// 回傳每台車的位置、方向、要不要畫。擋在示範車軌跡上的一律不畫，所以不可能對撞
+export function stepTraffic(trip, cars, s, dt, rnd) {
+  const bends = trip.bends ??= trip.turns.filter(t => t.dir && sharp(t)).map(t => ({ s: t.s, b: (trip.crossAt(t.s)?.b ?? t.s + 14) + 8, back: Math.abs(t.angle) > 110 })), leg = x => bends.filter(b => b.s <= x).length, here = leg(s);
+  return cars.map((c, i) => {
+    if (c.at == null || c.at < s - 30 || c.at > s + 330) c.at = c.at == null ? s + 24 + i * 40 : s + 250 + rnd() * 70;
+    const stop = bends.findLast(b => b.s <= c.at)?.b ?? 2, front = Math.max(stop, ...cars.filter(o => o !== c && o.lane === c.lane && o.at != null && o.at < c.at).map(o => o.at + 9));
+    c.at = Math.max(front, c.at - (c.lane ? 8.4 : 10) * dt);
+    const lat = q => -(q.opp === 'median' ? MEDIAN : 0) - (Math.min(c.lane, q.n - 1) + .5) * LW, q = spanAt(trip, c.at), was = q.prev && q.prev.opp !== 'none' ? q.prev : q;
+    const mine = leg(c.at), p = trip.path.pt(c.at, mix(lat(was), lat(q), q.ease ? ease((c.at - q.s) / q.ease) : 1)), d = trip.path.dir(c.at);
+    const show = c.at > 2 && c.at < trip.length - 2 && (mine === here || mine === here + 1 && !bends[here].back) && q.opp !== 'none' && sidewalk(q) > 3 && formAt(trip, c.at).form !== 'tunnel' && !trip.islands.some(o => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) < o.r + 14) && ![-1.8, 0, 1.8].some(k => { const at = [p[0] + d[0] * k, p[1] + d[1] * k]; return nearTrack(trip, at, 2.3) || onOtherLeg(trip, at, c.at); });
+    return { p, d, show };
+  });
+}
+// 鏡頭：沿著示範車剛走過的軌跡跟在後面 back 公尺，轉彎時才不會退進路邊的房子。回傳鏡頭位置與看的方向
+export function chase(trip, s, back) {
+  const p = carPoint(trip, s), ahead = carPoint(trip, s + 9); let c = carPoint(trip, s - back), d = [p[0] - c[0], p[1] - c[1]]; const l = Math.hypot(d[0], d[1]);
+  const min = back * .84; if (l < min) { const f = Math.hypot(ahead[0] - c[0], ahead[1] - c[1]) || 1; d = l > 1 ? [d[0] / l, d[1] / l] : [(ahead[0] - c[0]) / f, (ahead[1] - c[1]) / f]; for (let m = min; m > 7; m -= .5) { c = [p[0] - d[0] * m, p[1] - d[1] * m]; if (onRoute(trip, c, -.5)) break; } }   // 急彎或迴轉時軌跡折回來，仍保持一定距離，但不退到路面外
+  return { eye: c, look: [mix(p[0], ahead[0], .3), mix(p[1], ahead[1], .3)] };                                                    // 主要看著車，稍微偏向前方
 }
 // 離提示點 d 公尺時該說什麼：pre 預告（約 7–15 秒前）、now 即將到達（約 4 秒前）
 export const cue = (d, speed) => d <= Math.max(25, speed * 4) ? 'now' : d <= Math.max(150, speed * 13) && d > Math.max(60, speed * 7) ? 'pre' : null;
@@ -396,14 +452,12 @@ const KINDS = [
 ];
 export const sidewalk = q => MAJOR.includes(q.cls) ? 3.6 : 1.4;
 
-// p 點半徑 r 內有沒有碰到路線經過的路面（含人行道）
-export function onRoute(trip, p, r, s) {
-  for (let x = Math.max(0, Math.ceil((s - 500) / 8) * 8); x < Math.min(trip.length, s + 500); x += 8) {
-    const q = spanAt(trip, x), R = rightAt(q, x), L = leftAt(q, x), c = trip.path.pt(x, (R - L) / 2);
-    if (Math.hypot(c[0] - p[0], c[1] - p[1]) < (R + L) / 2 + sidewalk(q) + r) return true;
-  }
-  return false;
+// 正面兩端 a、b → 方正的占地座標：沿正面 x、往後 y（side：房子在 a→b 方向的右側 1、左側 -1）
+export function plot(a, b, side) {
+  const w = Math.hypot(b[0] - a[0], b[1] - a[1]), t = [(b[0] - a[0]) / w, (b[1] - a[1]) / w], r = [t[1] * side, -t[0] * side];
+  return { w, at: (x, y) => [a[0] + t[0] * x + r[0] * y, a[1] + t[1] * x + r[1] * y] };
 }
+export const lotAt = (path, lot) => plot(path.pt(lot.s0 + .06, lot.lat), path.pt(lot.s1 - .06, lot.lat), lot.side);
 
 function makeLots(trip, pois, levels) {
   const { path, length, crosses } = trip, lots = [], rnd = random(Math.round(path.lonlat(0)[0] * 1e5) ^ Math.round(path.lonlat(0)[1] * 1e5));
@@ -424,13 +478,15 @@ function makeLots(trip, pois, levels) {
         const open = KINDS.filter(k => k[3] <= left && !recent.kind.includes(k[0]) && !(shop && ['park', 'parking', 'mural'].includes(k[0]))), list = open.length ? open : [KINDS[0]];
         let roll = rnd() * list.reduce((a, k) => a + k[big ? 1 : 2], 0); const kind = list.find(k => (roll -= k[big ? 1 : 2]) <= 0) ?? list[0];
         let w = kind[3] + rnd() * (kind[4] - kind[3]); if (left - w < 7) w = Math.min(left, kind[4] + 7);
-        const mid = s + w / 2, lot = { s0: s, s1: s + w, side, kind: kind[0], corner: [s === begin, g.a - 1 - s - w < 7] }; s += w;   // corner：前後兩側是否面對路口
+        const mid = s + w / 2, lot = { s0: s, s1: s + w, side, kind: kind[0], corner: [s === begin, g.a - 1 - s - w < 7], slim: !big }; s += w;   // slim：窄巷，門口不擺花台
+           // corner：前後兩側是否面對路口
         const qs = [lot.s0, mid, lot.s1].map(x => spanAt(trip, x));
         if (qs.some(x => x.fast) || [lot.s0, mid, lot.s1].some(x => formAt(trip, x).form !== 'ground')) continue;   // 國道、橋上、隧道裡沒有街屋
         lot.lat = side * Math.max(...[lot.s0, mid, lot.s1].map((x, i) => (side > 0 ? rightAt : leftAt)(qs[i], x) + sidewalk(qs[i])));
         lot.depth = 11 + rnd() * 4;
         const spot = x => path.pt(x, lot.lat + side * lot.depth / 2), c = spot(mid), gx = c[0] / 16, gy = c[1] / 16;
-        if ([lot.s0 + 1, mid, lot.s1 - 1].some(x => onRoute(trip, spot(x), lot.depth / 2 - 1.5, mid))) continue;   // 不蓋在路線的其他路段上
+        const foot = lotAt(path, lot); if (blocked(trip, foot.at, foot.w, lot.depth)) continue; lot.tight = blocked(trip, foot.at, foot.w, lot.depth + 12);   // tight：後面沒有空間再蓋一棟
+                           // 不蓋在任何路面上
         if ([-1, 0, 1].some(i => [-1, 0, 1].some(j => cells.get(cell(gx + i, gy + j))?.some(o => Math.hypot(o[0] - c[0], o[1] - c[1]) < 9)))) continue;
         cells.set(cell(gx, gy), [...cells.get(cell(gx, gy)) ?? [], c]);
         const h = skyline(mid);

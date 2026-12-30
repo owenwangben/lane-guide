@@ -93,7 +93,7 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
   <div id="picks" class="search"></div>
   <select id="preset" class="search" aria-label="示範路線"><option value="">或選一條示範路線（已手標車道）</option></select>
   <div class="bar run"><button id="gps" class="go wide">開始 GPS</button></div>
-  <div class="bar run"><button id="voice" class="wide" aria-pressed="true">語音開</button><button id="light" class="wide" aria-label="光線">自動</button></div>
+  <div class="bar run"><button id="voice" class="wide" aria-pressed="true">聲音開</button><button id="light" class="wide" aria-label="光線">自動</button></div>
   <button id="again" class="trip">重選目的地</button>
   <small class="info search">按下規劃時，地址和起點會送到 ArcGIS 與 OpenStreetMap 的公開服務查詢；導航中離開路線時，會再送出當時位置重新規劃。經過國道或橋時，會向國土測繪中心讀取沿線的土地利用圖。</small>
   <small class="info run">請由副駕操作，一切以現場標線、號誌為準。招牌：有店名的是 OSM 實際店家，只有類別的由程式產生。<br>© OpenStreetMap contributors · Valhalla · Powered by Esri · 國土測繪中心</small>
@@ -102,6 +102,7 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
 import { LINE, SEG, CROSS, PRESETS } from './lane.js';
 import { buildTrip, cue, laneAt, needReroute, readFix, simSpeed, skip, spanAt } from './nav.js';
 import { geocode, fetchRoute, fetchStreet, landUse, meters, prepend } from './services.js';
+import { makeDriveSound } from './sound.js';
 const $ = id => document.getElementById(id), view = v => document.body.dataset.view = v;
 const status = (t, bad) => { for (const el of [$('status'), $('live')]) { if (el.textContent !== t) el.textContent = t; el.className = bad ? 'bad' : ''; } };
 const toTop = () => scrollTo(0, 0), toPanel = () => $('panel').scrollIntoView();
@@ -188,11 +189,14 @@ function lanes(el, q, lane) {
     return q.island === i + 1 ? [e, g] : [e];
   }).flat());
 }
-let spokeAt = 0, speed = 0;
+let spokeAt = 0, speed = 0, engine;
+// 正在說提示。最多算 9 秒，避免瀏覽器卡在說話狀態
+const talking = () => 'speechSynthesis' in window && speechSynthesis.speaking && performance.now() - spokeAt < 9000;
+// 模擬行駛時，沒有提示音的空檔播放行駛聲。GPS 導航時人在真的車上，不播
+const hum = () => engine?.set(speed, mode === 'sim' && voice && !talking() && !document.hidden);
 function say(key, t) {
   if (!voice || !mode || spoken === key || !('speechSynthesis' in window)) return;
-  // 上一句還沒說完就先等（最多 9 秒，避免瀏覽器卡在說話狀態），不切斷
-  if (speechSynthesis.speaking && performance.now() - spokeAt < 9000) return;
+  if (talking()) return;                                     // 上一句還沒說完就先等，不切斷
   spoken = key; spokeAt = performance.now(); speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-TW'; speechSynthesis.speak(u);
 }
@@ -237,7 +241,7 @@ function frame(t) {
     const goal = fix.s + fix.speed * Math.min(2, age), gap = goal - s;       // 用車速補 GPS 的延遲，最多補 2 秒
     if (Math.abs(gap) > 60) s = goal; else if (gap > 0 || gap < -15) s += gap * Math.min(1, dt * 3);
   }
-  paint(true); requestAnimationFrame(frame);
+  paint(true); hum(); requestAnimationFrame(frame);
 }
 const setMode = m => { mode = document.body.dataset.mode = m; const on = m === 'sim'; $('sim').setAttribute('aria-label', on ? '暫停' : '模擬行駛'); $('sim').querySelector('path').setAttribute('d', on ? 'M7 5h4v14H7zM13 5h4v14h-4z' : 'M8 5v14l11-7z'); };
 function stop(note) {
@@ -245,11 +249,12 @@ function stop(note) {
   lock?.release(); watch = lock = fix = null; setMode(''); lost = ''; job++;
   $('gps').textContent = '開始 GPS'; $('pos').value = s; if (trip) view('trip');
   if (note) status(note);
-  paint();
+  paint(); hum();
 }
 function start(m) {
   stop(); setMode(m); spoken = ''; last = speed = 0; view('drive'); toTop(); $('gps').textContent = '停止';
   navigator.wakeLock?.request('screen').then(l => mode ? lock = l : l.release(), () => {});
+  if (m === 'sim' && voice) { engine ??= makeDriveSound(); hum(); }   // 和語音一樣，要在按下按鈕的當下建立
   say('start', '開始');                                      // iPhone 要在按下按鈕時先發聲，之後的語音才不會被擋
   requestAnimationFrame(frame);
 }
@@ -270,9 +275,9 @@ $('gps').onclick = () => {
     status(`GPS ±${Math.round(p.coords.accuracy)} 公尺 · 時速 ${Math.round(r.speed * 3.6)} 公里`);
   }, e => { if (e.code === 1) { stop(); status('沒有定位權限，請在瀏覽器設定允許定位。', true); } else status('暫時收不到 GPS…', true); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
 };
-$('voice').onclick = () => { voice = !voice; $('voice').textContent = voice ? '語音開' : '語音關'; $('voice').setAttribute('aria-pressed', voice); if (!voice) window.speechSynthesis?.cancel(); };
+$('voice').onclick = () => { voice = !voice; $('voice').textContent = voice ? '聲音開' : '聲音關'; $('voice').setAttribute('aria-pressed', voice); if (!voice) window.speechSynthesis?.cancel(); else if (mode === 'sim') engine ??= makeDriveSound(); hum(); };
 $('pos').oninput = e => { s = +e.target.value; paint(); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden && mode) navigator.wakeLock?.request('screen').then(l => lock = l, () => {}); });
+document.addEventListener('visibilitychange', () => { hum(); if (!document.hidden && mode) navigator.wakeLock?.request('screen').then(l => lock = l, () => {}); });
 </script>
 </body>
 </html>

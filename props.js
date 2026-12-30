@@ -212,7 +212,7 @@ export function buildLot(G, signs, lot, at, w, rnd, night) {
     if (!face[i]) return; const o = u ? .04 : -.04, a = 3, b = D - .6, art = rnd() < .5, k = Math.floor(rnd() * 4), g = art ? G.poster : G.shop, uv = art ? [.502, .753 - k * .25, .998, .998 - k * .25] : [k / 4 + .002, .502, k / 4 + .248, .998];
     if (art) return g.quad(P(u + o, a, .3), P(u + o, b, .3), P(u + o, b, h), P(u + o, a, h), f, uv); for (let v = a; v + 3.6 < b; v += 3.9) g.quad(P(u + o, v, .16), P(u + o, v + 3.6, .16), P(u + o, v + 3.6, h), P(u + o, v, h), f, uv);
   });
-  const behind = () => { const n = 4 + Math.floor(rnd() * 7), c = TINTS[(lot.tint + 5) % 12], v = D + 2; roof(1, w - 1, v, v + 10, tower([0, 2, 3, 5][Math.floor(rnd() * 4)], 1, w - 1, v, v + 10, 0, n, c), c); };
+  const behind = () => { if (lot.tight) return; const n = 4 + Math.floor(rnd() * 7), c = TINTS[(lot.tint + 5) % 12], v = D + 2; roof(1, w - 1, v, v + 10, tower([0, 2, 3, 5][Math.floor(rnd() * 4)], 1, w - 1, v, v + 10, 0, n, c), c); };
 
   if (lot.kind === 'shophouse' || lot.kind === 'apartment') {
     const h = 3.7, deep = lot.kind === 'shophouse' ? rnd() < .8 : rnd() < .35;
@@ -229,7 +229,7 @@ export function buildLot(G, signs, lot, at, w, rnd, night) {
     let y = tower(lot.style, 0, w, 0, D, h, pod, c, true); box(G.wall, 0, w, 0, .25, y, y + .8, mul(tint, .9));
     const n = lot.floors - pod, cut = n > 9 && rnd() < .6 ? Math.floor(n * .65) : n; y = tower(lot.style, set, w - set, set, D, y, cut, c, true); if (cut < n) { box(G.wall, set, w - set, set, set + .2, y, y + .6, tint); y = tower(lot.style, set + 1.8, w - set - 1.8, set + 1.8, D, y, n - cut, c, true); roof(set + 1.8, w - set - 1.8, set + 1.8, D, y, tint); } else roof(set, w - set, set, D, y, tint);
     if (night && rnd() < .5) { const col = [[.3, .8, 1], [1, .5, .8], [1, .8, .45]][Math.floor(rnd() * 3)]; G.light.quad(P(set, set - .05, y + .95), P(w - set, set - .05, y + .95), P(w - set, set - .05, y + 1.15), P(set, set - .05, y + 1.15), out, undefined, col); }
-    for (let u = 1.5; u < w - 1; u += 4.5) if (rnd() < .7) { box(G.wall, u, u + 1.6, -1.1, -.4, .14, .6, [.7, .69, .66]); tree(G, P(u + .8, -.75, .5), 'shrub', .75, rnd); }
+    for (let u = 1.5; u < w - 1; u += 4.5) if (rnd() < .7 && !lot.slim) { box(G.wall, u, u + 1.6, -1.1, -.4, .14, .6, [.7, .69, .66]); tree(G, P(u + .8, -.75, .5), 'shrub', .75, rnd); }
   } else if (lot.kind === 'lowrise') {
     const h = 3.9; box(G.wall, 0, w, .06, D, 0, h, mul(tint, .9)); shops(0, h - .9); cornerWall(h - .6); let y = h; if (lot.floors) y = tower(lot.style, 0, w, 0, D, h, lot.floors, tint); const c = [[.5, .62, .56], [.66, .34, .28], [.45, .53, .62], [.84, .82, .78]][lot.seed % 4];
     if (rnd() < .5) { box(G.wall, 0, w, 0, .2, y, y + 1.3, mul(tint, .95)); G.sheet.quad(P(0, .2, y + .9), P(w, .2, y + .9), P(w, D, y + .1), P(0, D, y + .1), UP, [0, 0, w / 3, D / 3], c); } else roof(0, w, 0, D, y, tint);
