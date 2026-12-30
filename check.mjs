@@ -1,33 +1,65 @@
-// 執行：node check.mjs
+// 執行：node check.mjs（不用連網，路線資料存在 fixtures.json，© OpenStreetMap contributors）
 import assert from 'node:assert/strict';
-import { LINE, SEG, CROSS, ROUTES, carPos, goalLane, inCross, project, readFix, roadWidth, segAt } from './lane.js';
+import fs from 'node:fs';
+import { LINE, SEG, CROSS } from './lane.js';
+import { allowedLanes, buildTrip, carLat, carPoint, laneAt, makePath, needReroute, onRoute, readFix, spanAt } from './nav.js';
 
-const need = { '-1': '↰', 0: '↑', 1: '↱' };
-for (const r of ROUTES) {
-  for (let s = 20; s < r.at; s++) {
-    const lane = goalLane(r, s), seg = segAt(s), pos = carPos(r, s);
-    const changing = r.plan.some(([from, , len]) => from && s >= from && s < from + len);
-    assert(pos > 0.4 && (inCross(s) || pos < roadWidth(s) - 0.4), `${r.name} ${s}m 超出路面`);
-    if (inCross(s) || changing) continue;
-    assert(lane <= seg.n, `${r.name} ${s}m 沒有第 ${lane} 車道`);
-    // 這個路口要轉彎就要有轉彎箭頭，否則要有直行箭頭
-    const stop = CROSS.find(c => c[0] > s)?.[0] ?? r.at;
-    const move = r.at >= stop && r.at < CROSS.find(c => c[0] === stop)[1] ? r.turn : 0;
-    assert(seg.arrows[lane - 1].includes(need[move]), `${r.name} ${s}m 第 ${lane} 車道不能 ${need[move]}`);
+const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
+const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, { LINE, SEG, CROSS })]));
+const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}：${a} 應接近 ${b}`);
+
+for (const [id, t] of Object.entries(trips)) {
+  t.spans.forEach((q, i) => {
+    const at = `${id} ${Math.round(q.s)}m`;
+    assert(q.lane >= 1 && q.lane <= q.n, `${at} 沒有第 ${q.lane} 車道`);
+    assert(allowedLanes(q).includes(q.lane), `${at} 第 ${q.lane} 車道不能走要去的方向`);
+    assert.equal(q.s, i ? t.spans[i - 1].end : 0, `${at} 路段不連續`);
+    if (q.change) assert(q.change.s >= q.s && q.change.s + q.change.len <= Math.max(q.end, q.change.s + 25), `${at} 換車道超出路段`);
+  });
+  for (let s = 0, p = carPoint(t, 0); s < t.length; s++) {
+    const q = spanAt(t, s), lat = carLat(t, s), c = carPoint(t, s);
+    assert(t.crossAt(s) || lat > 0.5 && lat < q.width - 0.5, `${id} ${s}m 示範車超出路面`);
+    assert(Math.hypot(c[0] - p[0], c[1] - p[1]) < 8, `${id} ${s}m 示範車跳動`); p = c;
   }
-  for (const [from, , len] of r.plan.slice(1))   // 路口前 20 公尺是實線，不能換車道
-    if (!inCross(from)) assert(!CROSS.some(c => from < c[0] && from + len > c[0] - 20), `${r.name} 在實線區換車道`);
-  assert(r.events.every((e, i) => !i || e[0] > r.events[i - 1][0]), `${r.name} 提示順序錯誤`);
+  assert(t.events.every((e, i) => e.text && !/undefined|NaN/.test(e.text) && (!i || e.s >= t.events[i - 1].s)), `${id} 提示錯誤`);
+  const spots = t.lots.map(l => [l.s0 + 1, (l.s0 + l.s1) / 2, l.s1 - 1].map(x => t.path.pt(x, l.lat + l.side * l.depth / 2)));
+  t.lots.forEach((l, i) => {
+    assert(!spots[i].some(p => onRoute(t, p, l.depth / 2 - 2.5, l.s0)), `${id} 房子蓋在路上`);
+    assert(!spots.some((o, j) => j < i && Math.hypot(o[1][0] - spots[i][1][0], o[1][1] - spots[i][1][1]) < 8.9), `${id} 房子重疊`);
+  });
 }
-for (const q of SEG) assert.equal(q.arrows.length, q.n);
 
-// GPS：線上的點誤差 < 1 公尺；偏 10 公尺仍可用；反向、太遠、誤差太大要擋
-const [lon, lat] = LINE[30], on = project(lon, lat);
-assert(on.d < 0.1);
-const fix = { longitude: lon, latitude: lat + 10 / 111195, accuracy: 8, heading: 85, speed: 10 };
-assert(Math.abs(readFix(fix).s - on.s) < 2);
-assert.match(readFix({ ...fix, heading: 265 }).problem, /往西/);
-assert.equal(readFix({ ...fix, heading: 265, speed: 0 }).problem, undefined);
-assert.match(readFix({ ...fix, latitude: lat + 0.01 }).problem, /不在路線上/);
-assert.match(readFix({ ...fix, accuracy: 120 }).problem, /誤差/);
-console.log('全部通過');
+// 民生東路：自動算出來的車道要和 2024 航照手標的結論一致（里程從敦化北路起算，路線起點在 12 公尺處）
+const lane = (id, s) => laneAt(trips[id], s), says = (id, re) => trips[id].events.find(e => re.test(e.text));
+near(says('p0', /內側只能左轉/).s, 518 - 12, 5, '光復北路前的提示');
+for (const s of [100, 540, 900, 1320, 1700]) assert.equal(lane('p0', s), 2, `直行 ${s}m`);
+assert.equal(lane('p1', 550), 1, '光復北路左轉走左轉專用道'); assert.equal(lane('p2', 550), 2, '光復北路右轉');
+assert.equal(lane('p3', 1100), 2); assert.equal(lane('p3', 1320), 4, '三民路右轉走最外側'); assert(says('p3', /圓環右轉進三民路/));
+assert.equal(lane('p4', 1670), 1, '新東街左轉');
+for (const id of ['p0', 'p3']) assert.equal(trips[id].islands.length, 1, '民生圓環中央島');
+assert(trips.back.length > 200, '折返路線');
+const uturn = buildTrip({ shape: [[121.55, 25.05], [121.55, 25.0505], [121.55, 25.048]], edges: [{ way_id: 1, lane_count: 1, road_class: 'tertiary', use: 'road', traversability: 'both', forward: true, begin_shape_index: 0, end_shape_index: 2, end_heading: 180 }], maneuvers: [] });
+assert(uturn.events.some(e => /迴轉/.test(e.text)), '一開始就折返要提示迴轉');
+assert(!Object.values(trips).some(t => t.events.some(e => /安全的地方迴轉/.test(e.text))), '正常路線不應該提示迴轉');
+ assert.equal(lane('g1', 3000), 2, '離右轉還很遠，不用先換'); assert.equal(lane('g1', 4200), 3, '右轉前換到最外側');
+
+// 標籤判讀：雙向道取一半、公車專用道不走、沒有資料要標成推估
+const edge = { way_id: 1, lane_count: 1, road_class: 'primary', use: 'road', traversability: 'both', forward: true, begin_shape_index: 0, end_shape_index: 1, end_heading: 90 };
+const one = tags => buildTrip({ shape: [[121.5, 25], [121.51, 25]], edges: [{ ...edge, ...tags.oneway && { traversability: 'forward' } }], maneuvers: [], tags: { 1: tags } }).spans[0];
+assert.equal(one({ lanes: '4' }).n, 2); assert.equal(one({}).src, 'guess');
+assert.notEqual(one({ oneway: 'yes', lanes: '3', 'bus:lanes': 'yes|designated|yes' }).lane, 2);
+assert.deepEqual(one({ oneway: 'yes', 'turn:lanes': 'left|through|through;right' }).arrows, ['↰', '↑', '↑↱']);
+
+// GPS
+const t = trips.p0, path = makePath(LINE), [lon, lat] = LINE[30], fix = { longitude: lon, latitude: lat + 10 / 111195, accuracy: 8, heading: 85, speed: 10 };
+near(readFix(fix, t).s, path.project(lon, lat).s - 12, 6, 'GPS 對位');
+assert.match(readFix({ ...fix, heading: 265 }, t).problem, /相反/); assert.equal(readFix({ ...fix, heading: 265, speed: 1 }, t).problem, undefined);
+assert.match(readFix({ ...fix, latitude: lat + 0.01 }, t).problem, /已離開路線/); assert.match(readFix({ ...fix, accuracy: 120 }, t).problem, /誤差/);
+
+// 自動重算：飄移、太頻繁、停在原地都不觸發
+const c = m => ({ longitude: lon, latitude: lat + m / 111195 }), off = { off: true, problem: 'x' }, st = {};
+assert(!needReroute(st, off, c(50), 1000)); assert(!needReroute(st, { s: 1 }, c(0), 2000)); assert(!needReroute(st, off, c(50), 3500), '飄移一下就回來，要重新計時');
+assert(needReroute(st, off, c(60), 5600), '連續離開 2 秒要重算'); assert(!needReroute(st, off, c(160), 9000), '10 秒內不重複');
+assert(!needReroute(st, off, c(70), 60000), '停在原地不重算'); assert(needReroute(st, off, c(100), 61000), '又移動 30 公尺以上要重算');
+assert(readFix({ ...fix, latitude: lat + 0.01 }, t).off && !readFix({ ...fix, accuracy: 120 }, t).off, 'GPS 誤差大不算離開路線');
+console.log(`全部通過（${Object.keys(trips).length} 條路線，${Math.round(Object.values(trips).reduce((a, t) => a + t.length, 0) / 1000)} 公里）`);

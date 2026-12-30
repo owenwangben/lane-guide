@@ -1,0 +1,324 @@
+// 路線幾何、車道計畫、提示、沿街建地。純計算，不碰畫面與網路，可用 node check.mjs 測試。
+const RAD = Math.PI / 180;
+export const LW = 3.2, ISLAND = 2.6, MEDIAN = 3;           // 車道寬、快慢分隔島寬、中央分隔島寬（公尺）
+const turnAngle = a => ((a + 540) % 360) - 180;
+const ease = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+
+export function makePath(coords) {
+  const [lon0, lat0] = coords[0], kx = Math.cos(lat0 * RAD) * 111320, ky = 111195;
+  const xy = (lon, lat) => [(lon - lon0) * kx, (lat - lat0) * ky];
+  const S = [0], P = [xy(...coords[0])], T = [0];           // S：每個原始點的里程；P、T：去掉重複點後的座標與里程
+  for (const c of coords.slice(1)) {
+    const p = xy(...c), d = Math.hypot(p[0] - P.at(-1)[0], p[1] - P.at(-1)[1]);
+    if (d > 0.05) { P.push(p); T.push(T.at(-1) + d); }
+    S.push(T.at(-1));
+  }
+  const raw = s => {                                        // 超出頭尾時沿直線延伸
+    let lo = 1, hi = P.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (T[m] >= s) hi = m; else lo = m + 1; }
+    const a = P[lo - 1], b = P[lo], t = (s - T[lo - 1]) / (T[lo] - T[lo - 1]);
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  };
+  const at = s => { let x = 0, y = 0; for (let k = -8; k <= 8; k += 2) { const p = raw(s + k); x += p[0]; y += p[1]; } return [x / 9, y / 9]; };
+  const dir = s => { const a = at(s - 2), b = at(s + 2), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+  const pt = (s, lat) => { const p = at(s), d = dir(s); return [p[0] + d[1] * lat, p[1] - d[0] * lat]; };  // lat：往右為正
+  // GPS → 里程 s、離路線 d、在路線右側 (+1) 或左側 (-1)。near：上一個里程，路線重複經過同一處時選近的
+  const project = (lon, lat, near) => {
+    const [x, y] = xy(lon, lat); let best = { score: Infinity };
+    for (let i = 1; i < P.length; i++) {
+      const a = P[i - 1], dx = P[i][0] - a[0], dy = P[i][1] - a[1];
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)));
+      const ex = x - a[0] - t * dx, ey = y - a[1] - t * dy, d = Math.hypot(ex, ey), s = T[i - 1] + t * (T[i] - T[i - 1]);
+      const score = d + (near == null ? 0 : Math.abs(s - near) * 0.02);
+      if (score < best.score) best = { score, d, s, side: dx * ey - dy * ex > 0 ? -1 : 1, bearing: (Math.atan2(dx, dy) / RAD + 360) % 360 };
+    }
+    return best;
+  };
+  return { S, length: T.at(-1), at, dir, pt, project, lonlat: s => { const p = raw(s); return [lon0 + p[0] / kx, lat0 + p[1] / ky]; } };
+}
+
+// ---- OSM / Valhalla → 路段 ----
+const MAJOR = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'];
+const HALF = { motorway: 12, trunk: 12, primary: 12, secondary: 10, tertiary: 8, unclassified: 5, residential: 4 };
+const GLYPH = { left: '↰', slight_left: '↰', sharp_left: '↰', reverse: '↰', through: '↑', right: '↱', slight_right: '↱', sharp_right: '↱' };
+const glyphs = v => v.split('|').map(l => ['↰', '↑', '↱'].filter(g => l.split(';').some(x => GLYPH[x] === g)).join(''));
+
+const roadName = names => names?.find(n => /[一-鿿]/.test(n) && !/^[台臺]\d/.test(n)) ?? '';   // 不要「5」「台5線」這種編號
+
+function readLanes(edge, tags = {}) {
+  const oneway = edge.traversability !== 'both', way = edge.forward === false ? 'backward' : 'forward';
+  const turn = tags['turn:lanes:' + way] ?? (oneway ? tags['turn:lanes'] : undefined);
+  const count = +(tags['lanes:' + way] ?? (oneway ? tags.lanes : Math.ceil(tags.lanes / 2)));
+  const bus = (tags['bus:lanes:' + way] ?? tags['bus:lanes'] ?? '').split('|').flatMap((v, i) => v === 'designated' ? [i + 1] : []);
+  if (turn) { const arrows = glyphs(turn); return { n: arrows.length, arrows, bus, src: 'osm' }; }
+  return count ? { n: count, bus, src: 'count' } : { n: Math.max(1, edge.lane_count || 1), bus, src: 'guess' };
+}
+
+const VERB = { 9: ['靠右', 1], 10: ['右轉', 1], 11: ['右後方轉彎', 1], 12: ['迴轉', 1], 13: ['迴轉', -1], 14: ['左後方轉彎', -1], 15: ['左轉', -1], 16: ['靠左', -1],
+  18: ['走右側匝道', 1], 19: ['走左側匝道', -1], 20: ['從右側出口離開', 1], 21: ['從左側出口離開', -1], 23: ['靠右', 1], 24: ['靠左', -1], 26: ['進入圓環', 0], 27: ['離開圓環', 0] };
+
+// label：{ LINE, SEG, CROSS } 手標車道，路線經過時優先採用
+export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [] }, label) {
+  const path = makePath(shape), length = path.length;
+  const between = (s0, s1) => { const a = path.dir(s0), b = path.dir(s1); return Math.atan2(a[1] * b[0] - a[0] * b[1], a[0] * b[0] + a[1] * b[1]) / RAD; };
+  let turns = maneuvers.filter(m => VERB[m.type] && path.S[m.i] > 15).map(m => {
+    let s = path.S[m.i];
+    if (m.type === 26) s = path.S[edges.find(e => e.roundabout && e.begin_shape_index >= m.i)?.begin_shape_index ?? m.i];
+    return { type: m.type, s, verb: VERB[m.type][0], dir: VERB[m.type][1], name: m.name, angle: between(s - 14, s + 14) };
+  });
+  turns.forEach((t, i) => {                                 // 圓環：比較進出方向，右轉要先靠外側
+    const out = turns[i + 1]; if (t.type !== 26 || out?.type !== 27) return;
+    const net = between(t.s - 25, out.s + 25); t.angle = out.angle = 0;
+    if (net > 35 && net < 150) { Object.assign(t, { verb: '圓環右轉', dir: 1, name: out.name }); out.drop = true; } else t.name = '';
+  });
+  turns = turns.filter(t => !t.drop);
+
+  let segs = edges.map(e => ({
+    s: path.S[e.begin_shape_index], ...readLanes(e, tags[e.way_id]), cls: e.road_class, name: roadName(e.names), roundabout: !!e.roundabout,
+    fast: ['motorway', 'trunk'].includes(e.road_class) || e.use === 'ramp',
+    opp: e.traversability === 'both' ? 'line' : MAJOR.includes(e.road_class) && !e.roundabout && e.use !== 'ramp' ? 'median' : 'none',
+  }));
+
+  let crosses = turns.filter(t => t.dir && Math.abs(t.angle) > 35).map(t => ({ a: t.s - 16, b: t.s + 16, left: true, right: true, major: true, arms: [] }));
+  edges.slice(0, -1).forEach(e => {
+    const s = path.S[e.end_shape_index];
+    for (const x of e.end_node?.intersecting_edges ?? []) {
+      if (!x.driveability || x.driveability === 'none' || x.use === 'ramp') continue;
+      const rel = turnAngle(x.begin_heading - e.end_heading), h = HALF[x.road_class] ?? 3;
+      if (Math.abs(rel) > 150) continue;                     // 對向車道
+      const straight = Math.abs(rel) < 30;
+      crosses.push({ a: s - h, b: s + h, left: !straight && rel < 0, right: !straight && rel > 0, major: MAJOR.includes(x.road_class), arms: [{ s, heading: x.begin_heading, half: h }] });
+    }
+  });
+
+  if (label) ({ segs, crosses } = applyLabel(path, segs, crosses, label));
+
+  crosses = crosses.sort((p, q) => p.a - q.a).reduce((out, c) => {
+    const p = out.at(-1);
+    if (!p || c.a > p.b + 6 || p.fixed && c.fixed) return [...out, { ...c }];
+    if (!p.fixed && !c.fixed) { p.a = Math.min(p.a, c.a); p.b = Math.max(p.b, c.b); } else if (c.fixed) Object.assign(p, { a: c.a, b: c.b, fixed: true, name: c.name });
+    p.left ||= c.left; p.right ||= c.right; p.major ||= c.major; p.arms = [...p.arms, ...c.arms];
+    return out;
+  }, []);
+  const crossAt = s => crosses.find(c => s >= c.a && s < c.b);
+  turns.forEach((t, i) => {                                 // 同一個大路口連續轉兩次時，第二次用自己的位置
+    const c = crossAt(t.s); t.stop = c && !(turns[i - 1]?.stop >= c.a) ? c.a : t.s; if (c && t.dir && !c.name) c.name = t.name;
+  });
+
+  // 路段起點對齊路口的停止線，並在每個大路口、轉彎處切開
+  const starts = new Map();
+  segs.sort((a, b) => a.s - b.s).forEach(q => { const s = Math.max(0, crossAt(q.s)?.a ?? q.s); starts.set(s, { ...q, s }); });
+  const active = s => [...starts.values()].filter(q => q.s <= s + 1e-6).sort((a, b) => a.s - b.s).at(-1) ?? { ...segs[0], s: 0 };
+  for (const s of [0, ...crosses.filter(c => c.major).map(c => c.a), ...turns.map(t => t.stop)])
+    if (s >= 0 && s < length && !starts.has(s)) starts.set(s, { ...active(s), s });
+  let spans = [...starts.values()].filter(q => q.s < length).sort((a, b) => a.s - b.s);
+  const same = (a, b) => a.n === b.n && a.island === b.island && a.cls === b.cls && a.name === b.name && a.opp === b.opp && a.src === b.src && a.unsure === b.unsure && String(a.arrows) === String(b.arrows);
+  // 太短的片段（路口內的連接段）併進下一段
+  spans.forEach((q, i) => { const next = spans[i + 1]; if (next && next.s - q.s < (q.src === 'guess' ? 40 : 15) && !turns.some(t => t.dir && t.stop > q.s + 0.5 && t.stop <= next.s + 0.5)) { next.s = q.s; q.drop = true; } });
+  spans = spans.filter(q => !q.drop);
+  spans = spans.filter((q, i) => !i || crosses.some(c => c.major && c.a === q.s) || turns.some(t => t.stop === q.s) || !same(q, spans[i - 1]));
+  spans.forEach((q, i) => {
+    q.end = spans[i + 1]?.s ?? length; q.prev = spans[i - 1];
+    q.turn = turns.find(t => t.dir && t.stop > q.s + 0.5 && t.stop <= q.end + 0.5);
+    q.width = q.n * LW + (q.island ? ISLAND : 0);
+    q.leftWidth = q.opp === 'none' ? 0 : q.opp === 'line' ? q.n * LW : MEDIAN + q.n * LW;
+  });
+
+  // 圓環中央島：用圓環路段的頭、中、尾三點求圓心
+  const islands = [], ring = edges.filter(e => e.roundabout);
+  for (const e of ring) { const a = path.S[e.begin_shape_index], b = path.S[e.end_shape_index], p = islands.at(-1); if (p && a - p.b < 1) p.b = b; else islands.push({ a, b }); }
+  for (const o of islands) {
+    const [A, B, C] = [o.a + 4, (o.a + o.b) / 2, o.b - 4].map(s => path.at(s)), d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1])), q = [A, B, C].map(p => p[0] ** 2 + p[1] ** 2);
+    o.c = [(q[0] * (B[1] - C[1]) + q[1] * (C[1] - A[1]) + q[2] * (A[1] - B[1])) / d, (q[0] * (C[0] - B[0]) + q[1] * (A[0] - C[0]) + q[2] * (B[0] - A[0])) / d];
+    o.r = Math.hypot(A[0] - o.c[0], A[1] - o.c[1]) - 3;
+  }
+
+  planLanes(spans, crossAt);
+  const trip = { path, length, spans, crosses, turns, crossAt, islands: islands.filter(o => o.r > 2 && o.r < 80) };
+  trip.events = makeEvents(trip);
+  trip.lots = makeLots(trip, pois);
+  return trip;
+}
+
+function applyLabel(path, segs, crosses, { LINE, SEG, CROSS }) {
+  const lp = makePath(LINE), runs = [];
+  for (let s = 0; s <= path.length; s += 5) {
+    const q = lp.project(...path.lonlat(s)), d = path.dir(s), ok = q.d < 15 && d[0] * Math.sin(q.bearing * RAD) + d[1] * Math.cos(q.bearing * RAD) > 0.8 && q.s > 0 && q.s < lp.length;
+    const r = runs.at(-1);
+    if (ok && r?.open) { r.b = s; r.lb = q.s; } else if (ok) runs.push({ a: s, b: s, la: q.s, lb: q.s, open: true }); else if (r) r.open = false;
+  }
+  for (const { a, b, la, lb } of runs.filter(r => r.b - r.a > 40)) {
+    const to = x => a + (x - la) * (b - a) / (lb - la), was = s => segs.findLast(q => q.s <= s + 1e-6) ?? segs[0], before = segs;
+    segs = [...segs.filter(q => q.s < a || q.s >= b), { ...was(b), s: b }];
+    SEG.forEach((q, i) => {
+      const from = Math.max(q.s, la), end = SEG[i + 1]?.s ?? Infinity;
+      if (from < Math.min(end, lb)) segs.push({ ...before.findLast(o => o.s <= to(from) + 1e-6) ?? before[0], ...q, s: to(from), src: 'label' });
+    });
+    segs.sort((p, q) => p.s - q.s);
+    const inside = c => c.b > a && c.a < b, gone = crosses.filter(inside);
+    crosses = [...crosses.filter(c => !inside(c)), ...CROSS.filter(c => c[0] > la && c[0] < lb).map(([x, y, name]) => {
+      const c = { a: to(x), b: to(y), name, major: true, fixed: true, left: true, right: true };
+      return { ...c, arms: gone.filter(g => g.b > c.a - 8 && g.a < c.b + 8).flatMap(g => g.arms) };
+    })];
+  }
+  return { segs, crosses };
+}
+
+// ---- 車道計畫：在箭頭允許的範圍內，讓換車道次數最少 ----
+export function allowedLanes({ n, arrows, turn, bus = [] }) {
+  let all = Array.from({ length: n }, (_, i) => i + 1); const dir = turn?.dir ?? 0;
+  if (bus.length && bus.length < n) all = all.filter(l => !bus.includes(l));
+  if (arrows?.some(a => a)) { const ok = all.filter(l => !arrows[l - 1] || arrows[l - 1].includes({ '-1': '↰', 0: '↑', 1: '↱' }[dir])); if (ok.length) return ok; }
+  return dir < 0 ? [all[0]] : dir > 0 ? [all.at(-1)] : all;               // 沒有箭頭資料：左轉走最內側、右轉走最外側
+}
+function planLanes(spans, crossAt) {
+  let prev = [];
+  spans.forEach((q, i) => {
+    const p = spans[i - 1], ok = allowedLanes(q), dir = q.turn?.dir ?? 0, len = q.end - q.s;
+    const like = dir < 0 ? 1 : dir > 0 ? q.n : q.island ?? (q.n <= 2 ? q.n : q.n - 1), pull = dir ? 12 : len / 300;
+    prev = q.costs = Array.from({ length: q.n }, (_, k) => {
+      const lane = k + 1, own = (ok.includes(lane) ? 0 : 1000) + Math.abs(lane - like) * pull;
+      if (!p) return { cost: own };
+      if (p.turn) {                                         // 轉進新路：右轉進最外側、左轉進最內側
+        const enter = p.turn.dir > 0 ? q.n : 1, best = prev.reduce((m, c, j) => c.cost < m.cost ? { cost: c.cost, from: j } : m, { cost: Infinity });
+        return { cost: best.cost + own + 10 * Math.abs(lane - enter), from: best.from, enter };
+      }
+      return prev.reduce((m, c, j) => {
+        const from = Math.min(j + 1, q.n), moves = Math.abs(lane - from), cost = c.cost + own + moves * 10 + (moves && len < 60 && !q.island ? 8 : 0);
+        return cost < m.cost ? { cost, from: j } : m;
+      }, { cost: Infinity });
+    });
+  });
+  let k = prev.reduce((m, c, j) => c.cost < prev[m].cost ? j : m, 0);
+  for (let i = spans.length - 1; i >= 0; i--) { const q = spans[i], c = q.costs[k]; q.lane = k + 1; q.enter = c.enter; k = c.from ?? 0; delete q.costs; }
+  spans.forEach((q, i) => {
+    const p = spans[i - 1], from = p && (p.turn ? q.enter : Math.min(p.lane, q.n));
+    if (!p || from === q.lane) return;
+    const cross = crossAt(q.s), split = q.island && (from <= q.island) !== (q.lane <= q.island);
+    let s = split || !cross ? q.s : cross.b;                // 路口內不換車道；要跨分隔島只能在開口處
+    if (q.turn && !split) s = Math.max(s, q.end - 380);     // 為了轉彎而換車道，不用太早換
+    q.change = { s, len: split ? (cross ? cross.b - cross.a : 25) : Math.max(15, Math.min(60, (q.end - 20 - s) * 0.7)), from };
+  });
+}
+
+export const spanAt = (trip, s) => trip.spans.findLast(q => s >= q.s) ?? trip.spans[0];
+export const laneAt = (trip, s) => { const q = spanAt(trip, s); return q.change && s < q.change.s ? q.change.from : q.lane; };
+export const laneLat = (q, lane) => (lane - 0.5) * LW + (q.island && lane > q.island ? ISLAND : 0);
+export function carLat(trip, s) {
+  const q = spanAt(trip, s), p = q.prev, to = laneLat(q, q.lane), c = q.change;
+  const lat = c && s < c.s + c.len ? laneLat(q, c.from) + (to - laneLat(q, c.from)) * ease((s - c.s) / c.len) : to;
+  if (!p || s > q.s + 25 || Math.abs(p.turn?.angle ?? 0) >= 35) return lat;
+  const was = laneLat(p, p.lane); return was + (lat - was) * ease((s - q.s) / 25);   // 路段交界平滑銜接
+}
+// 示範車的位置：轉彎處用曲線接起轉彎前後的車道
+export function carPoint(trip, s) {
+  const { path } = trip;
+  for (const t of trip.turns) {
+    if (!t.dir || Math.abs(t.angle) < 35 || Math.abs(s - t.s) > 30) continue;
+    const i = trip.spans.findIndex(q => q.s >= t.stop - 0.5 && q.s > 0), before = trip.spans[Math.max(0, i - 1)], after = trip.spans[i] ?? before;
+    const la = laneLat(before, before.lane), lb = after.enter ? laneLat(after, after.enter) : laneLat(after, after.lane);
+    const d = t.dir > 0 ? Math.max(la, lb) + 6 : 14;
+    if (Math.abs(s - t.s) >= d) continue;
+    const A = path.pt(t.s - d, la), B = path.pt(t.s + d, lb), u = path.dir(t.s - d), v = path.dir(t.s + d);
+    const det = u[0] * v[1] - u[1] * v[0], k = Math.abs(det) < 0.2 ? 0 : ((B[0] - A[0]) * v[1] - (B[1] - A[1]) * v[0]) / det;
+    const C = k > 0 ? [A[0] + u[0] * k, A[1] + u[1] * k] : [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], w = (s - t.s + d) / (2 * d);
+    return [0, 1].map(j => (1 - w) ** 2 * A[j] + 2 * w * (1 - w) * C[j] + w * w * B[j]);
+  }
+  return path.pt(s, carLat(trip, s));
+}
+
+// ---- 提示 ----
+function makeEvents({ path, spans, turns, crosses, length }) {
+  const ev = [];
+  for (const t of turns) {
+    const next = spans.find(q => q.s >= t.stop - 0.5 && q.s > 0);
+    ev.push({ s: t.stop, order: 0, text: t.verb + (t.dir && t.name ? (t.verb.endsWith('轉') ? '進' : '，往') + t.name : '') + (t.dir && next?.n > 1 && next.src !== 'guess' ? `，走第 ${next.lane} 車道` : '') });
+  }
+  spans.forEach((q, i) => {
+    const p = spans[i - 1]; if (!p || p.turn) return;
+    const notes = [], ok = allowedLanes(q), shut = l => q.arrows && !ok.includes(l), was = l => p.arrows && !allowedLanes(p).includes(l);
+    if (q.n !== p.n && q.src !== 'guess' && p.src !== 'guess') notes.push(`路面變 ${q.n} 線`);
+    if (!q.turn && shut(1) && !was(1)) notes.push('內側只能左轉');
+    if (!q.turn && q.n > 1 && shut(q.n) && !(q.n === p.n && was(q.n))) notes.push('最外側只能右轉');
+    const why = q.turn && q.turn.stop - q.s < 800 ? `，準備${q.turn.verb}` : '';
+    if (q.change) ev.push({ s: q.change.s, order: 1, text: [...notes, `換到第 ${q.lane} 車道${why}`].join('，') });
+    else if (notes.length) ev.push({ s: q.s, order: 1, text: [...notes, `走第 ${q.lane} 車道${why}`].join('，') });
+  });
+  for (let s = 20; s < Math.min(150, length - 20); s += 5) {  // 路線一開始就折返（只會發生在起點附近），要明確提示
+    const a = path.dir(s - 15), b = path.dir(s + 15);
+    if (a[0] * b[0] + a[1] * b[1] < -0.8 && !turns.some(t => Math.abs(t.s - s) < 40)) { ev.push({ s: s, order: 0, text: '請在安全的地方迴轉' }); break; }
+  }
+  for (const c of crosses) if (c.name === '民生圓環' && !turns.some(t => t.stop === c.a)) ev.push({ s: c.a, order: 0, text: '進入民生圓環，靠右繞行' });
+  ev.push({ s: length, order: 0, text: '到達目的地' });
+  return ev.sort((a, b) => a.s - b.s || a.order - b.order).reduce((out, e) => {
+    const p = out.at(-1);
+    if (p && e.s - p.s < 20 && !p.text.includes('車道')) { p.text += '，' + e.text; return out; }
+    return [...out, e];
+  }, []);
+}
+
+export function readFix({ longitude, latitude, accuracy, heading, speed }, trip, near) {
+  const p = trip.path.project(longitude, latitude, near);
+  if (accuracy > 50) return { problem: `GPS 誤差太大（±${Math.round(accuracy)} 公尺）` };
+  if (p.d > 40) return { off: true, problem: `已離開路線（約 ${p.d < 1000 ? Math.round(p.d) + ' 公尺' : Math.round(p.d / 1000) + ' 公里'}）` };
+  if (speed > 2 && heading != null && Math.cos((heading - p.bearing) * RAD) < -0.3) return { off: true, problem: '行進方向和路線相反' };
+  return { s: p.s, speed: speed ?? 0 };
+}
+
+// 要不要重新規劃。st 由呼叫端保存：{ since, last, at }
+// 連續離開 2 秒才算數（濾掉 GPS 飄移）；至少隔 10 秒；離上次重算的位置要超過 30 公尺（停在原地不重算）
+export function needReroute(st, fix, { longitude, latitude }, now) {
+  if (!fix.off) { if (!fix.problem) st.since = 0; return false; }
+  st.since ||= now;
+  if (now - st.since < 2000 || now - (st.last ?? -Infinity) < 10000) return false;
+  if (st.at && Math.hypot((st.at.longitude - longitude) * 100800, (st.at.latitude - latitude) * 111195) < 30) return false;
+  st.last = now; st.at = { longitude, latitude };
+  return true;
+}
+
+// ---- 沿街建地與店面：同一條路每次產生的結果都一樣 ----
+export function random(seed) { let a = seed | 0; return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const GENERIC = ['早餐店', '小吃', '咖啡', '藥局', '便利商店', '麵包店', '髮廊', '五金行', '文具行', '水果行', '洗衣店', '診所', '麵館', '飲料店', '眼鏡行', '機車行'];
+export const sidewalk = q => MAJOR.includes(q.cls) ? 3.6 : 1.4;
+
+// p 點半徑 r 內有沒有碰到路線經過的路面（含人行道）
+export function onRoute(trip, p, r, s) {
+  for (let x = Math.max(0, s - 500); x < Math.min(trip.length, s + 500); x += 8) {
+    const q = spanAt(trip, x), c = trip.path.pt(x, (q.width - q.leftWidth) / 2);
+    if (Math.hypot(c[0] - p[0], c[1] - p[1]) < (q.width + q.leftWidth) / 2 + sidewalk(q) + r) return true;
+  }
+  return false;
+}
+
+function makeLots(trip, pois) {
+  const { path, length, crosses } = trip, lots = [], rnd = random(Math.round(path.lonlat(0)[0] * 1e5) ^ Math.round(path.lonlat(0)[1] * 1e5));
+  const marks = pois.map(p => ({ ...p, ...path.project(p.lon, p.lat) })).filter(p => p.d < 45).sort((a, b) => a.s - b.s);
+  const cells = new Map(), cell = (x, y) => Math.round(x) + ',' + Math.round(y);   // 已蓋房子的位置，折返路線不重複蓋
+  for (const side of [1, -1]) {
+    const gaps = [...crosses.filter(c => side > 0 ? c.right : c.left), { a: length + 40, b: length + 40 }];
+    let s = -40;
+    for (const g of gaps) {
+      while (g.a - 1 - s >= 7) {
+        const left = g.a - 1 - s, w = left < 20 ? left : 9 + rnd() * 7, mid = s + w / 2, lot = { s0: s, s1: s + w, side }; s += w;
+        const qs = [lot.s0, mid, lot.s1].map(x => spanAt(trip, x)), q = qs[1], big = MAJOR.includes(q.cls);
+        if (qs.some(x => x.fast)) continue;
+        lot.lat = side > 0 ? Math.max(...qs.map(x => x.width + sidewalk(x))) : -Math.max(...qs.map(x => x.leftWidth + sidewalk(x)));
+        lot.depth = 10 + rnd() * 4;
+        const spot = x => path.pt(x, lot.lat + side * lot.depth / 2), c = spot(mid), gx = c[0] / 16, gy = c[1] / 16;
+        if ([lot.s0 + 1, mid, lot.s1 - 1].some(x => onRoute(trip, spot(x), lot.depth / 2 - 1.5, mid))) continue;   // 不蓋在路線的其他路段上
+        if ([-1, 0, 1].some(i => [-1, 0, 1].some(j => cells.get(cell(gx + i, gy + j))?.some(o => Math.hypot(o[0] - c[0], o[1] - c[1]) < 9)))) continue;
+        cells.set(cell(gx, gy), [...cells.get(cell(gx, gy)) ?? [], c]);
+        lot.floors = big ? 5 + Math.floor(rnd() * 8) : 3 + Math.floor(rnd() * 3); lot.tint = rnd(); lot.shops = [];
+        const slots = Math.max(1, Math.round(w / 6)), real = marks.filter(m => m.side === side && m.s >= lot.s0 && m.s < lot.s1).slice(0, slots);
+        for (let k = 0; k < slots; k++) {
+          const m = real.find(r => !r.used && Math.floor((r.s - lot.s0) / w * slots) <= k), roll = rnd(), pick = GENERIC[Math.floor(rnd() * GENERIC.length)];
+          if (m) { m.used = true; lot.shops.push({ name: m.name, kind: m.kind, real: true }); }
+          else lot.shops.push(roll < (big ? 0.7 : 0.3) ? { name: pick, kind: pick } : null);          // null：鐵捲門或住家
+        }
+        lots.push(lot);
+      }
+      s = Math.max(s, g.b + 1);
+    }
+  }
+  return lots;
+}
