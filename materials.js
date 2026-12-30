@@ -180,7 +180,7 @@ function decals() {
 
 // 示範路線：兩側亮線、中間淡色，加上前進箭頭，不蓋住路面質感
 function guide() {
-  const c = canvas(128, 256), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 128, 0); [[0, .82], [.07, .82], [.1, .17], [.5, .06], [.9, .17], [.93, .82], [1, .82]].forEach(([p, a]) => g.addColorStop(p, `rgba(40,240,165,${a})`)); x.fillStyle = g; x.fillRect(0, 0, 128, 256);
+  const c = canvas(128, 256), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 128, 0); [[0, .74], [.045, .74], [.07, .11], [.5, .03], [.93, .11], [.955, .74], [1, .74]].forEach(([p, a]) => g.addColorStop(p, `rgba(40,240,165,${a})`)); x.fillStyle = g; x.fillRect(0, 0, 128, 256);
   x.strokeStyle = 'rgba(200,255,232,.72)'; x.lineWidth = 12; x.lineJoin = 'round'; x.beginPath(); x.moveTo(36, 150); x.lineTo(64, 108); x.lineTo(92, 150); x.stroke();
   const t = new THREE.CanvasTexture(c); t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   return new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });

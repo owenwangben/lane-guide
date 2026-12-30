@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, SEG, CROSS } from './lane.js';
 import { landKind } from './services.js';
-import { allowedLanes, buildTrip, cue, carLat, carPoint, formAt, groundAt, laneAt, makePath, needReroute, onRoute, readFix, simSpeed, spanAt, sunAt } from './nav.js';
+import { allowedLanes, buildTrip, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, makePath, needReroute, onRoute, readFix, rightAt, signalAt, simSpeed, skip, spanAt, sunAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
 const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, { LINE, SEG, CROSS })]));
@@ -19,8 +19,8 @@ for (const [id, t] of Object.entries(trips)) {
   });
   for (let s = 0, p = carPoint(t, 0); s < t.length; s++) {
     const q = spanAt(t, s), lat = carLat(t, s), c = carPoint(t, s);
-    assert(t.crossAt(s) || lat > 0.5 && lat < q.width - 0.5, `${id} ${s}m 示範車超出路面`);
-    assert(Math.hypot(c[0] - p[0], c[1] - p[1]) < 8, `${id} ${s}m 示範車跳動`); p = c;
+    assert(t.crossAt(s) || lat > 0.5 && lat < rightAt(q, s) - 0.5, `${id} ${s}m 示範車超出路面`);
+    assert(Math.hypot(c[0] - p[0], c[1] - p[1]) < 2.5, `${id} ${s}m 示範車跳動`); p = c;
   }
   assert(t.events.every((e, i) => e.text && !/undefined|NaN/.test(e.text) && (!i || e.s >= t.events[i - 1].s)), `${id} 提示錯誤`);
   const spots = t.lots.map(l => [l.s0 + 1, (l.s0 + l.s1) / 2, l.s1 - 1].map(x => t.path.pt(x, l.lat + l.side * l.depth / 2)));
@@ -59,6 +59,22 @@ assert(groundAt(high, mid(0)).h < -10 && groundAt(high, mid(2)).h > 15 && ground
 assert(!road([{}, {}], 'primary').open, '一般市區路線不受影響');
 // 土地利用顏色：阿里山與雪山是森林，不能判成農地
 for (const [c, kind] of [[[58, 122, 42], 'forest'], [[44, 124, 10], 'forest'], [[198, 230, 150], 'farm'], [[158, 202, 255], 'water'], [[255, 244, 41], 'built'], [[230, 0, 0], 'open']]) assert.equal(landKind(...c), kind, '土地利用 ' + c);
+
+// 民權東路三段（真實資料）：車道在哪一側增加、路緣要平順展開，不能突然多一塊
+const mq = trips.mq, pocket = mq.spans.find(q => q.arrows?.[0] === '↰' && q.shift === 1);
+assert.equal(pocket.grow, -1, '左轉專用道是左側多出來'); assert.equal(pocket.lane, pocket.prev.lane + 1, '左側多 1 線，車不動，編號加 1'); assert(!pocket.change); assert(says('mq', /左側多 1 線/));
+assert(mq.crosses.flatMap(c => c.arms).filter(m => m.line).length > 20, '側向道路要用真實形狀');
+for (const [id, t] of Object.entries(trips)) for (const q of t.spans) if (q.taper) {
+  near(rightAt(q, q.s), q.prev.width, .01, id + ' 漸變起點'); near(rightAt(q, q.s + q.taper), q.width, .01, id + ' 漸變終點');
+  for (let s = q.s; s < q.s + q.taper; s++) { assert(Math.abs(rightAt(q, s + 1) - rightAt(q, s)) < 1.2, `${id} ${Math.round(s)}m 路緣斷開`); for (let j = 1; j <= q.n; j++) assert(lineAt(q, j, s) >= lineAt(q, j - 1, s) - .01, id + ' 車道線交叉'); }
+}
+// 匝道：從右側匯入時右側多 1 線；接上主線時，主線在左側，車道編號要往後推
+const ramp = (x, n) => buildTrip({ shape: [[121.5, 25], [121.505, 25], [121.51, 25]], edges: [0, 1].map(i => ({ ...edge, traversability: 'forward', road_class: 'motorway', way_id: i + 1, begin_shape_index: i, end_shape_index: i + 1, ...!i && { end_node: { intersecting_edges: [{ driveability: 'backward', road_class: 'motorway', ...x }] } } })), maneuvers: [], tags: { 1: { lanes: String(n[0]) }, 2: { lanes: String(n[1]) } } }).spans[1];
+let on = ramp({ begin_heading: 285, use: 'ramp' }, [2, 3]); assert.deepEqual([on.shift, on.grow], [1, -1], '左後方匯入'); on = ramp({ begin_heading: 255, use: 'ramp' }, [2, 3]); assert.deepEqual([on.shift, on.grow], [0, 1], '右後方匯入');
+// 方向燈與快進快退
+const right = trips.p2, bend = right.turns.find(t => t.dir > 0); assert.deepEqual([bend.stop - 60, bend.stop - 20, bend.s, bend.s + 20].map(s => signalAt(right, s)), [0, 1, 1, 0], '右轉方向燈');
+assert.equal(signalAt(trips.p1, trips.p1.turns[0].stop - 10), -1, '左轉方向燈');
+near(skip(right, 200, 10), 300, 1, '快進 10 秒'); near(skip(right, skip(right, 400, 10), -10), 400, 3, '快進再快退'); assert.equal(skip(right, 5, -10), 0); assert.equal(skip(right, right.length - 3, 10), right.length);
 
 // GPS
 const t = trips.p0, path = makePath(LINE), [lon, lat] = LINE[30], fix = { longitude: lon, latitude: lat + 10 / 111195, accuracy: 8, heading: 85, speed: 10 };

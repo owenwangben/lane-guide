@@ -65,10 +65,13 @@ export async function landUse(points) {
 export async function fetchStreet({ shape, edges }) {
   const step = Math.max(1, Math.ceil(shape.length / 120)), line = shape.filter((_, i) => i % step === 0 || i === shape.length - 1);
   const ids = [...new Set(edges.map(e => e.way_id))];
-  const q = `[out:json][timeout:20];way(id:${ids});out tags;node(around:40,${line.map(p => p[1].toFixed(5) + ',' + p[0].toFixed(5))})[name][~"^(shop|amenity|office|craft|healthcare|tourism)$"~"."];out qt 600;`;
+  const q = `[out:json][timeout:20];way(id:${ids})->.r;.r out tags;node(w.r)->.n;way(bn.n)[highway~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street)$"]->.b;(way.b; - way.r;);out tags geom qt 900;way(around:32,${line.map(p => p[1].toFixed(5) + ',' + p[0].toFixed(5))})[building]["building:levels"];out tags center qt 600;node(around:40,${line.map(p => p[1].toFixed(5) + ',' + p[0].toFixed(5))})[name][~"^(shop|amenity|office|craft|healthcare|tourism)$"~"."];out qt 600;`;
   const { elements } = await get('https://overpass-api.de/api/interpreter', new URLSearchParams({ data: q }), 25000);
   return {
-    tags: Object.fromEntries(elements.filter(e => e.type === 'way').map(e => [e.id, e.tags])),
+    tags: Object.fromEntries(elements.filter(e => e.type === 'way' && !e.geometry && !e.center).map(e => [e.id, e.tags])),
+    // 接上路線的真實道路形狀，和有登記樓層的建物
+    sides: elements.filter(e => e.geometry).map(({ geometry, tags: t }) => ({ g: geometry.map(p => [p.lon, p.lat]), oneway: t.oneway === '-1' ? -1 : t.oneway === 'yes' || /^motorway/.test(t.highway) || t.junction === 'roundabout' ? 1 : 0, lanes: +t.lanes || (t.oneway === 'yes' || /_link$/.test(t.highway) ? 1 : 2), link: /_link$/.test(t.highway) })),
+    levels: elements.filter(e => e.center && +e.tags['building:levels'] > 0).map(({ center, tags: t }) => ({ ...center, n: +t['building:levels'] })),
     pois: elements.filter(e => e.type === 'node').map(({ lon, lat, tags: t }) => ({ lon, lat, name: t.name, kind: t.shop ?? t.amenity ?? t.healthcare ?? t.tourism ?? t.craft ?? 'office' })),
   };
 }

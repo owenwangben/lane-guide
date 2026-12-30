@@ -124,10 +124,12 @@ export function heroCar() {                                 // 示範車
   for (const x of [-1.42, 1.42]) for (const z of [-1, 1]) { mesh(arch, black, [x, .4, z * .855]); mesh(wheel, rubber, [x, .345, z * .86]); mesh(rim, chrome, [x, .345, z * .862]); }
   mesh(loft([[-2.44, .7, .4, .52], [-2.4, .88, .36, .56], [-2.2, .93, .36, .56]], 16, 5), chrome); mesh(new THREE.BoxGeometry(.05, .2, 1.58), black, [-2.345, .7, 0]);
   const tail = std({ color: 0x5c0505, toneMapped: false, emissive: 0xff0a06, emissiveIntensity: .9, roughness: .25 }), plate = std({ color: 0xf2f2ee, roughness: .5, emissive: 0xffffff, emissiveIntensity: .05 });
-  for (const z of [-.51, .51]) for (const d of [-.155, .155]) mesh(new THREE.BoxGeometry(.05, .12, .28), tail, [-2.362, .7, z + d]); mesh(new THREE.BoxGeometry(.03, .15, .42), plate, [-2.452, .47, 0]);
+  for (const z of [-.42, .42]) for (const d of [-.145, .145]) mesh(new THREE.BoxGeometry(.05, .12, .26), tail, [-2.362, .7, z + d]);
+  // 方向燈：左 -1、右 1，車尾、後視鏡、車頭各一
+  const blink = Object.fromEntries([-1, 1].map(d => { const m = std({ color: 0x8a4508, toneMapped: false, emissive: 0xff8a00, emissiveIntensity: 0, roughness: .3 }); mesh(new THREE.BoxGeometry(.06, .15, .17), m, [-2.35, .7, d * .81]); mesh(new THREE.BoxGeometry(.05, .05, .13), m, [.61, .98, d * .97]); mesh(new THREE.BoxGeometry(.1, .08, .2), m, [2.22, .58, d * .7]); return [d, m]; })); mesh(new THREE.BoxGeometry(.03, .15, .42), plate, [-2.452, .47, 0]);
   for (const z of [-.5, .5]) mesh(new THREE.CylinderGeometry(.04, .04, .16, 12).rotateZ(Math.PI / 2), chrome, [-2.33, .345, z]);
   for (const z of [-1, 1]) mesh(new THREE.SphereGeometry(.12, 12, 8), paint, [.72, .97, z * .95]).scale.set(.95, .62, .8);
-  return { car, paint, tail, plate };
+  return { car, paint, tail, plate, blink };
 }
 
 // ---- 招牌：一段街一張貼圖，前半直式（面向來車）、後半橫式（店面上方）----

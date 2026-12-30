@@ -1,8 +1,9 @@
 // 路線幾何、車道計畫、提示、沿街建地。純計算，不碰畫面與網路，可用 node check.mjs 測試。
 const RAD = Math.PI / 180;
-export const LW = 3.2, ISLAND = 2.6, MEDIAN = 3;           // 車道寬、快慢分隔島寬、中央分隔島寬（公尺）
+export const LW = 3.5, ISLAND = 2.6, MEDIAN = 3;           // 車道寬、快慢分隔島寬、中央分隔島寬（公尺）
 const turnAngle = a => ((a + 540) % 360) - 180;
-const ease = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x)), mix = (a, b, t) => a + (b - a) * t;
+const ease = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 
 export function makePath(coords) {
   const [lon0, lat0] = coords[0], kx = Math.cos(lat0 * RAD) * 111320, ky = 111195;
@@ -34,7 +35,7 @@ export function makePath(coords) {
     }
     return best;
   };
-  return { S, length: T.at(-1), at, dir, pt, project, lonlat: s => { const p = raw(s); return [lon0 + p[0] / kx, lat0 + p[1] / ky]; } };
+  return { S, length: T.at(-1), at, dir, pt, project, xy, back: ([x, y]) => [lon0 + x / kx, lat0 + y / ky], lonlat: s => { const p = raw(s); return [lon0 + p[0] / kx, lat0 + p[1] / ky]; } };
 }
 
 // ---- OSM / Valhalla → 路段 ----
@@ -58,7 +59,7 @@ const VERB = { 9: ['靠右', 1], 10: ['右轉', 1], 11: ['右後方轉彎', 1], 
   18: ['走右側匝道', 1], 19: ['走左側匝道', -1], 20: ['從右側出口離開', 1], 21: ['從左側出口離開', -1], 23: ['靠右', 1], 24: ['靠左', -1], 26: ['進入圓環', 0], 27: ['離開圓環', 0] };
 
 // label：{ LINE, SEG, CROSS } 手標車道，路線經過時優先採用
-export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [] }, label) {
+export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides = [], levels = [] }, label) {
   const path = makePath(shape), length = path.length;
   const between = (s0, s1) => { const a = path.dir(s0), b = path.dir(s1); return Math.atan2(a[1] * b[0] - a[0] * b[1], a[0] * b[0] + a[1] * b[1]) / RAD; };
   let turns = maneuvers.filter(m => VERB[m.type] && path.S[m.i] > 15).map(m => {
@@ -74,20 +75,24 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [] }, lab
   turns = turns.filter(t => !t.drop);
 
   let segs = edges.map(e => ({
-    s: path.S[e.begin_shape_index], ...readLanes(e, tags[e.way_id]), cls: e.road_class, name: roadName(e.names), roundabout: !!e.roundabout,
-    fast: ['motorway', 'trunk'].includes(e.road_class) || e.use === 'ramp',
+    s: path.S[e.begin_shape_index], ...readLanes(e, tags[e.way_id]), cls: e.road_class, name: roadName(e.names), roundabout: !!e.roundabout, fast: isFast(e),
     opp: e.traversability === 'both' ? 'line' : MAJOR.includes(e.road_class) && !e.roundabout && e.use !== 'ramp' ? 'median' : 'none',
   }));
 
+  const arms = readSides(path, sides), joins = [];           // joins：斜向匯入（into）或分出的支線在哪一側
   let crosses = turns.filter(t => t.dir && Math.abs(t.angle) > 35).map(t => ({ a: t.s - 16, b: t.s + 16, left: true, right: true, major: true, arms: [] }));
   edges.slice(0, -1).forEach(e => {
     const s = path.S[e.end_shape_index];
     for (const x of e.end_node?.intersecting_edges ?? []) {
-      if (!x.driveability || x.driveability === 'none' || x.use === 'ramp') continue;
-      const rel = turnAngle(x.begin_heading - e.end_heading), h = HALF[x.road_class] ?? 3;
+      if (!x.driveability || x.driveability === 'none') continue;
+      const rel = turnAngle(x.begin_heading - e.end_heading), h = HALF[x.road_class] ?? 3, side = rel > 0 ? 1 : -1;
+      if (x.driveability === 'backward' && Math.abs(rel) > 140) joins.push({ s, side, into: true });
+      if (x.driveability === 'forward' && Math.abs(rel) < 40) joins.push({ s, side, into: false });
+      if (x.use === 'ramp' || isFast(e) && Math.abs(rel) < 40) continue;                                    // 匝道與主線分岔不是路口
       if (Math.abs(rel) > 150) continue;                     // 對向車道
       const straight = Math.abs(rel) < 30;
-      crosses.push({ a: s - h, b: s + h, left: !straight && rel < 0, right: !straight && rel > 0, major: MAJOR.includes(x.road_class), arms: [{ s, heading: x.begin_heading, half: h }] });
+      const real = arms.find(m => !m.used && Math.abs(m.s - s) < 3 && Math.abs(turnAngle(m.heading - x.begin_heading)) < 30); if (real) real.used = true;   // 有真實形狀就照著畫
+      crosses.push({ a: s - h, b: s + h, left: !straight && rel < 0, right: !straight && rel > 0, major: MAJOR.includes(x.road_class), arms: [{ s, heading: x.begin_heading, half: real ? Math.min(h, real.half + .5) : h, line: real?.line }] });
     }
   });
 
@@ -107,7 +112,8 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [] }, lab
 
   // 路段起點對齊路口的停止線，並在每個大路口、轉彎處切開
   const starts = new Map();
-  segs.sort((a, b) => a.s - b.s).forEach(q => { const s = Math.max(0, crossAt(q.s)?.a ?? q.s); starts.set(s, { ...q, s }); });
+  const junction = q => crosses.find(c => q.src === 'label' || c.fixed ? q.s >= c.a && q.s < c.b : q.s >= c.a - 15 && q.s < c.b + 8);   // 路口前後一點點的變化，算在路口
+  segs.sort((a, b) => a.s - b.s).forEach(q => { const s = Math.max(0, junction(q)?.a ?? q.s); starts.set(s, { ...q, s }); });
   const active = s => [...starts.values()].filter(q => q.s <= s + 1e-6).sort((a, b) => a.s - b.s).at(-1) ?? { ...segs[0], s: 0 };
   for (const s of [0, ...crosses.filter(c => c.major).map(c => c.a), ...turns.map(t => t.stop)])
     if (s >= 0 && s < length && !starts.has(s)) starts.set(s, { ...active(s), s });
@@ -124,6 +130,13 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [] }, lab
     q.leftWidth = q.opp === 'none' ? 0 : q.opp === 'line' ? q.n * LW : MEDIAN + q.n * LW;
   });
 
+  linkSpans(spans, crossAt, joins);
+  // OSM 的線畫在單向車道群的正中央：往左移半個路寬，橫向 0 才是內側路緣。路寬改變時慢慢移過去
+  const mid = q => q.opp === 'line' || q.src === 'label' || q.roundabout ? 0 : -q.width / 2, base = new Float32Array(Math.ceil(length) + 2), pt = path.pt;
+  for (const q of spans) for (let s = Math.ceil(q.s); s < base.length && s <= q.end + 1; s++) base[s] = q.prev ? mix(mid(q.prev), mid(q), ease((s - q.s) / q.ease)) : mid(q);
+  path.shift = s => { s = clamp(s, 0, length); const i = Math.floor(s); return mix(base[i], base[i + 1], s - i); };
+  path.pt = (s, lat) => pt(s, lat + path.shift(s));
+
   // 圓環中央島：用圓環路段的頭、中、尾三點求圓心
   const islands = [], ring = edges.filter(e => e.roundabout);
   for (const e of ring) { const a = path.S[e.begin_shape_index], b = path.S[e.end_shape_index], p = islands.at(-1); if (p && a - p.b < 1) p.b = b; else islands.push({ a, b }); }
@@ -136,14 +149,76 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [] }, lab
   planLanes(spans, crossAt);
   const forms = readForms(edges, tags, path);
   const trip = { forms, open: forms.some(f => f.fast || f.form !== 'ground'), path, length, spans, crosses, turns, crossAt, islands: islands.filter(o => o.r > 2 && o.r < 80) };
+  trip.ramps = makeRamps(trip, arms);
   trip.events = makeEvents(trip);
-  trip.lots = makeLots(trip, pois);
+  trip.lots = makeLots(trip, pois, levels);
   return trip;
 }
 
+// ---- 相鄰路段怎麼接 ----
+const isFast = e => ['motorway', 'trunk'].includes(e.road_class) || e.use === 'ramp';
+const sharp = t => Math.abs(t?.angle ?? 0) >= 35;            // 真的轉彎；小於這個角度是岔路
+const leftOnly = arrows => { let k = 0; while (arrows?.[k] === '↰') k++; return k; };
+// shift：左側多出（負數為少掉）幾線，原本第 k 線變成第 k + shift 線。grow：確定從哪一側增加（1 右、-1 左），不確定就沒有
+// ease：銜接長度。taper：路口以外的寬度漸變長度，0 代表在路口內改變，不畫漸變
+function linkSpans(spans, crossAt, joins) {
+  spans.forEach((q, i) => {
+    const p = spans[i - 1]; q.shift = q.taper = q.ease = 0; if (!p) return;
+    const c = crossAt(q.s), dn = q.n - p.n, len = q.end - q.s, near = joins.filter(j => Math.abs(j.s - q.s) < 30 && j.into === dn > 0).map(j => j.side), only = d => near.length > 0 && near.every(x => x === d);
+    q.ease = clamp(c ? c.b - q.s : p.turn ? 60 : 45, 8, Math.max(8, len * .7));
+    if (sharp(p.turn)) return;
+    if (dn > 0) {
+      const left = clamp(leftOnly(q.arrows) - leftOnly(p.arrows), 0, dn);
+      if (left) { q.shift = left; if (left === dn) q.grow = -1; } else if (only(-1)) { q.shift = dn; q.grow = -1; } else if (only(1) || q.arrows?.at(-1) === '↱' && p.arrows?.at(-1) !== '↱') q.grow = 1;
+    } else if (dn < 0) q.shift = p.turn ? p.turn.dir > 0 ? dn : 0 : c ? -Math.min(leftOnly(p.arrows), -dn) : only(-1) ? dn : 0;   // 右側出口靠右對齊；左轉專用道到路口結束
+    if (!c && !p.island && !q.island) q.taper = q.ease;
+  });
+}
+// 路面右緣、左緣（含對向）、第 j 條車道線（0 是內側路緣）在里程 s 的橫向位置
+const grown = (q, s) => q.taper && s < q.s + q.taper ? ease((s - q.s) / q.taper) : 1;
+export const rightAt = (q, s) => { const t = grown(q, s); return t < 1 ? mix(q.prev.width, q.width, t) : q.width; };
+export const leftAt = (q, s) => { const t = grown(q, s); return t < 1 && q.prev.opp === q.opp ? mix(q.prev.leftWidth, q.leftWidth, t) : q.leftWidth; };
+export const lineAt = (q, j, s) => { const t = grown(q, s); return t < 1 ? mix(clamp(j - q.shift, 0, q.prev.n) * LW, j * LW, t) : j * LW; };
+
+// OSM 的支線 → 從接上路線的那一點往外 130 公尺的真實形狀。flow：in 匯入、out 分出、both 雙向
+function readSides(path, sides) {
+  const out = [];
+  for (const { g, oneway, lanes, link } of sides) g.forEach(([lon, lat], k) => {
+    const at = path.project(lon, lat); if (at.d > .5) return;
+    for (const d of [1, -1]) {
+      const pts = []; let n = 0; for (let i = k; g[i] && n < 130; i += d) { if (pts.length) n += Math.hypot((g[i][0] - g[i - d][0]) * 100800, (g[i][1] - g[i - d][1]) * 111195); pts.push(g[i]); }
+      if (n < 8) continue; const line = makeLine(pts.map(p => path.xy(...p))), a = line.at(0, 0), b = line.at(Math.min(12, line.length), 0);
+      out.push({ s: at.s, line, link, lanes, half: lanes * LW / 2, flow: !oneway ? 'both' : oneway * d > 0 ? 'out' : 'in', heading: (Math.atan2(b[0] - a[0], b[1] - a[1]) / RAD + 360) % 360 });
+    }
+  });
+  return out;
+}
+// 折線：沿線 u 公尺、往右 v 公尺的位置；超過終點沿直線延伸
+function makeLine(P) {
+  const T = [0]; for (let i = 1; i < P.length; i++) T.push(T[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+  const raw = u => { let i = 1; while (i < P.length - 1 && T[i] < u) i++; const t = (u - T[i - 1]) / (T[i] - T[i - 1] || 1); return [mix(P[i - 1][0], P[i][0], t), mix(P[i - 1][1], P[i][1], t)]; };
+  return { length: T.at(-1), at: (u, v) => { const a = raw(u - 3), b = raw(u + 3), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, p = raw(u); return [p[0] + (b[1] - a[1]) / l * v, p[1] - (b[0] - a[0]) / l * v]; } };
+}
+// 斜向匯入或分出的支線：每 5 公尺一點，記住里程和離路緣多遠。[a, b]：護欄與人行道要讓開的里程；[la, lb]：不能蓋房子的里程
+function makeRamps(trip, arms) {
+  const { path } = trip, ramps = [];
+  for (const m of arms) {
+    const d = path.dir(m.s), rel = Math.abs(turnAngle(m.heading - Math.atan2(d[0], d[1]) / RAD)); if (m.used || !(m.flow === 'out' && rel < 40 || m.flow === 'in' && rel > 140)) continue;
+    const pts = []; for (let u = 0; u <= Math.min(130, m.line.length); u += 5) { const p = m.line.at(u, 0), q = path.project(...path.back(p), m.s); pts.push({ u, p, s: q.s, d: q.d, x: q.side * q.d - path.shift(q.s) }); }
+    const far = pts.at(-1); if (far.d < 4) continue;         // 重新規劃後，舊支線可能就是新路線本身
+    const side = far.x > rightAt(spanAt(trip, far.s), far.s) / 2 ? 1 : -1;
+    for (const o of pts) { const q = spanAt(trip, o.s); o.gap = side > 0 ? o.x - rightAt(q, o.s) : -o.x - leftAt(q, o.s); o.ok = side > 0 || q.opp === 'none'; }
+    const end = pts.findIndex(o => !o.ok && o.u > 0), list = end < 0 ? pts : pts.slice(0, end); if (list.length < 3 || !list.some(o => o.gap > -m.half)) continue;
+    const range = far => { const S = list.filter(o => o.gap + m.half > -.5 && o.gap - m.half < far).map(o => o.s); return S.length ? [Math.min(...S) - 4, Math.max(...S) + 4] : [m.s, m.s]; };
+    const [a, b] = range(4.5), [la, lb] = range(20); ramps.push({ s: m.s, side, line: m.line, half: m.half, lanes: m.lanes, link: m.link, flow: m.flow, pts: list, a, b, la, lb });
+  }
+  return ramps;
+}
+export const onRamp = (trip, p, r) => trip.ramps.some(m => m.pts.some(o => Math.hypot(o.p[0] - p[0], o.p[1] - p[1]) < m.half + r));
+
 // 路面和地面的高低：bridge 高架或橋、tunnel 隧道、bank 路堤、cut 路塹、ground 平面。資料來自 OSM 標籤
 function readForms(edges, tags, path) {
-  const yes = v => v && v !== 'no', raw = edges.map(e => { const t = tags[e.way_id] ?? {}, fast = ['motorway', 'trunk'].includes(e.road_class) || e.use === 'ramp';
+  const yes = v => v && v !== 'no', raw = edges.map(e => { const t = tags[e.way_id] ?? {}, fast = isFast(e);
     return { s: path.S[e.begin_shape_index], end: path.S[e.end_shape_index], fast, lit: t.lit === 'yes', form: e.tunnel || yes(t.tunnel) ? 'tunnel' : e.bridge || yes(t.bridge) ? 'bridge' : fast && yes(t.embankment) ? 'bank' : fast && yes(t.cutting) ? 'cut' : 'ground' }; });
   const join = list => list.reduce((out, f) => { const p = out.at(-1); if (p && p.form === f.form && p.fast === f.fast && p.lit === f.lit) p.end = f.end; else out.push({ ...f }); return out; }, []);
   let out = join(raw); out.forEach((f, i) => { if (f.form === 'bridge' && !f.fast && f.end - f.s < 40) f.form = 'ground'; if (f.form !== 'bridge' && f.form !== 'tunnel' && f.fast && f.end - f.s < 60 && out[i - 1]?.form === 'bridge' && out[i + 1]?.form === 'bridge') f.form = 'bridge'; });   // 市區小橋當平面；兩段高架間的短空隙併入高架
@@ -195,12 +270,12 @@ function planLanes(spans, crossAt) {
     prev = q.costs = Array.from({ length: q.n }, (_, k) => {
       const lane = k + 1, own = (ok.includes(lane) ? 0 : 1000) + Math.abs(lane - like) * pull;
       if (!p) return { cost: own };
-      if (p.turn) {                                         // 轉進新路：右轉進最外側、左轉進最內側
+      if (sharp(p.turn)) {                                  // 轉進新路：右轉進最外側、左轉進最內側
         const enter = p.turn.dir > 0 ? q.n : 1, best = prev.reduce((m, c, j) => c.cost < m.cost ? { cost: c.cost, from: j } : m, { cost: Infinity });
         return { cost: best.cost + own + 10 * Math.abs(lane - enter), from: best.from, enter };
       }
       return prev.reduce((m, c, j) => {
-        const from = Math.min(j + 1, q.n), moves = Math.abs(lane - from), cost = c.cost + own + moves * 10 + (moves && len < 60 && !q.island ? 8 : 0);
+        const from = clamp(j + 1 + q.shift, 1, q.n), moves = Math.abs(lane - from), cost = c.cost + own + moves * 10 + (moves && len < 60 && !q.island ? 8 : 0);
         return cost < m.cost ? { cost, from: j } : m;
       }, { cost: Infinity });
     });
@@ -208,32 +283,34 @@ function planLanes(spans, crossAt) {
   let k = prev.reduce((m, c, j) => c.cost < prev[m].cost ? j : m, 0);
   for (let i = spans.length - 1; i >= 0; i--) { const q = spans[i], c = q.costs[k]; q.lane = k + 1; q.enter = c.enter; k = c.from ?? 0; delete q.costs; }
   spans.forEach((q, i) => {
-    const p = spans[i - 1], from = p && (p.turn ? q.enter : Math.min(p.lane, q.n));
+    const p = spans[i - 1], from = p && (sharp(p.turn) ? q.enter : clamp(p.lane + q.shift, 1, q.n));
     if (!p || from === q.lane) return;
     const cross = crossAt(q.s), split = q.island && (from <= q.island) !== (q.lane <= q.island);
     let s = split || !cross ? q.s : cross.b;                // 路口內不換車道；要跨分隔島只能在開口處
     if (q.turn && !split) s = Math.max(s, q.end - 380);     // 為了轉彎而換車道，不用太早換
+    if (!split) s = clamp(s, q.s, Math.max(q.s, q.end - 15));      // 很短的路段也要在結束前換完
     q.change = { s, len: split ? (cross ? cross.b - cross.a : 25) : Math.max(15, Math.min(60, (q.end - 20 - s) * 0.7)), from };
   });
 }
 
 export const spanAt = (trip, s) => trip.spans.findLast(q => s >= q.s) ?? trip.spans[0];
 export const laneAt = (trip, s) => { const q = spanAt(trip, s); return q.change && s < q.change.s ? q.change.from : q.lane; };
-export const laneLat = (q, lane) => (lane - 0.5) * LW + (q.island && lane > q.island ? ISLAND : 0);
+export const laneLat = (q, lane, s) => s < q.s + q.taper ? (lineAt(q, lane - 1, s) + lineAt(q, lane, s)) / 2 : (lane - 0.5) * LW + (q.island && lane > q.island ? ISLAND : 0);
 export function carLat(trip, s) {
-  const q = spanAt(trip, s), p = q.prev, to = laneLat(q, q.lane), c = q.change;
-  const lat = c && s < c.s + c.len ? laneLat(q, c.from) + (to - laneLat(q, c.from)) * ease((s - c.s) / c.len) : to;
-  if (!p || s > q.s + 25 || Math.abs(p.turn?.angle ?? 0) >= 35) return lat;
-  const was = laneLat(p, p.lane); return was + (lat - was) * ease((s - q.s) / 25);   // 路段交界平滑銜接
+  const q = spanAt(trip, s), p = q.prev, to = laneLat(q, q.lane, s), c = q.change;
+  const lat = c && s < c.s + c.len ? mix(laneLat(q, c.from, s), to, ease((s - c.s) / c.len)) : to;
+  if (!p || s > q.s + q.ease) return lat; const was = laneLat(p, p.lane);
+  if (sharp(p.turn)) return s < p.turn.s ? was : lat;       // 轉彎由 carPoint 的曲線銜接
+  return q.taper && (c?.from ?? q.lane) - q.shift === p.lane ? lat : mix(was, lat, ease((s - q.s) / q.ease));   // 路段交界平滑銜接
 }
 // 示範車的位置：轉彎處用曲線接起轉彎前後的車道
 export function carPoint(trip, s) {
   const { path } = trip;
   for (const t of trip.turns) {
-    if (!t.dir || Math.abs(t.angle) < 35 || Math.abs(s - t.s) > 30) continue;
+    if (!t.dir || !sharp(t) || Math.abs(s - t.s) > 30) continue;
     const i = trip.spans.findIndex(q => q.s >= t.stop - 0.5 && q.s > 0), before = trip.spans[Math.max(0, i - 1)], after = trip.spans[i] ?? before;
     const la = laneLat(before, before.lane), lb = after.enter ? laneLat(after, after.enter) : laneLat(after, after.lane);
-    const d = t.dir > 0 ? Math.max(la, lb) + 6 : 14;
+    const d = Math.min(28, Math.max(t.dir > 0 ? 11 : 14, 6 + t.dir * (la + path.shift(t.s - 20)), 6 + t.dir * (lb + path.shift(t.s + 20))));
     if (Math.abs(s - t.s) >= d) continue;
     const A = path.pt(t.s - d, la), B = path.pt(t.s + d, lb), u = path.dir(t.s - d), v = path.dir(t.s + d);
     const det = u[0] * v[1] - u[1] * v[0], k = Math.abs(det) < 0.2 ? 0 : ((B[0] - A[0]) * v[1] - (B[1] - A[1]) * v[0]) / det;
@@ -253,7 +330,7 @@ function makeEvents({ path, spans, turns, crosses, length }) {
   spans.forEach((q, i) => {
     const p = spans[i - 1]; if (!p || p.turn) return;
     const notes = [], ok = allowedLanes(q), shut = l => q.arrows && !ok.includes(l), was = l => p.arrows && !allowedLanes(p).includes(l);
-    if (q.n !== p.n && q.src !== 'guess' && p.src !== 'guess') notes.push(`路面變 ${q.n} 線`);
+    if (q.n !== p.n && q.src !== 'guess' && p.src !== 'guess') notes.push(q.grow ? `${q.grow > 0 ? '右' : '左'}側多 ${q.n - p.n} 線` : `路面變 ${q.n} 線`);
     if (!q.turn && shut(1) && !was(1)) notes.push('內側只能左轉');
     if (!q.turn && q.n > 1 && shut(q.n) && !(q.n === p.n && was(q.n))) notes.push('最外側只能右轉');
     const why = q.turn && q.turn.stop - q.s < 800 ? `，準備${q.turn.verb}` : '';
@@ -298,6 +375,14 @@ export function simSpeed(trip, s) {
   const slow = trip.turns.some(t => t.dir && s > t.stop - 28 && s < t.s + 14) || trip.islands.some(o => s > o.a - 25 && s < o.b);
   return Math.min(slow ? 5.6 : 10, Math.max(1.5, (trip.length - s) / 3));
 }
+// 快轉：從 s 照模擬車速往前（或往後）開 sec 秒會到哪裡
+export function skip(trip, s, sec) { for (let t = Math.abs(sec); t > .05; t -= .1) s += simSpeed(trip, s) * Math.sign(sec) * .1; return clamp(s, 0, trip.length); }
+// 方向燈：-1 左、1 右、0 不打。轉彎前 30 公尺（國道 100 公尺）打到轉完；換車道時從 20 公尺前打到換完
+export function signalAt(trip, s) {
+  const t = trip.turns.find(t => t.dir && s > t.stop - (spanAt(trip, t.stop - 1).fast ? 100 : 30) && s < t.s + 14); if (t) return t.dir;
+  for (const q of [spanAt(trip, s), spanAt(trip, s + 20)]) { const c = q.change; if (c && s > c.s - 20 && s < c.s + c.len) return Math.sign(q.lane - c.from); }
+  return 0;
+}
 // 離提示點 d 公尺時該說什麼：pre 預告（約 7–15 秒前）、now 即將到達（約 4 秒前）
 export const cue = (d, speed) => d <= Math.max(25, speed * 4) ? 'now' : d <= Math.max(150, speed * 13) && d > Math.max(60, speed * 7) ? 'pre' : null;
 
@@ -313,35 +398,36 @@ export const sidewalk = q => MAJOR.includes(q.cls) ? 3.6 : 1.4;
 
 // p 點半徑 r 內有沒有碰到路線經過的路面（含人行道）
 export function onRoute(trip, p, r, s) {
-  for (let x = Math.max(0, s - 500); x < Math.min(trip.length, s + 500); x += 8) {
-    const q = spanAt(trip, x), c = trip.path.pt(x, (q.width - q.leftWidth) / 2);
-    if (Math.hypot(c[0] - p[0], c[1] - p[1]) < (q.width + q.leftWidth) / 2 + sidewalk(q) + r) return true;
+  for (let x = Math.max(0, Math.ceil((s - 500) / 8) * 8); x < Math.min(trip.length, s + 500); x += 8) {
+    const q = spanAt(trip, x), R = rightAt(q, x), L = leftAt(q, x), c = trip.path.pt(x, (R - L) / 2);
+    if (Math.hypot(c[0] - p[0], c[1] - p[1]) < (R + L) / 2 + sidewalk(q) + r) return true;
   }
   return false;
 }
 
-function makeLots(trip, pois) {
+function makeLots(trip, pois, levels) {
   const { path, length, crosses } = trip, lots = [], rnd = random(Math.round(path.lonlat(0)[0] * 1e5) ^ Math.round(path.lonlat(0)[1] * 1e5));
   const marks = pois.map(p => ({ ...p, ...path.project(p.lon, p.lat) })).filter(p => p.d < 45).sort((a, b) => a.s - b.s);
+  const real = levels.map(b => ({ n: b.n, ...path.project(b.lon, b.lat) })).filter(b => b.d < 50);          // OSM 有登記樓層的真實建物
   const cells = new Map(), cell = (x, y) => Math.round(x) + ',' + Math.round(y);   // 已蓋房子的位置，折返路線不重複蓋
   const phase = rnd() * 9, skyline = s => .5 + .32 * Math.sin(s / 170 + phase) + .18 * Math.sin(s / 61 + phase * 2);   // 高樓群與低矮區交錯
   const pick = (list, avoid) => { const ok = list.filter(x => !avoid.includes(x)); return (ok.length ? ok : list)[Math.floor(rnd() * (ok.length || list.length))]; };
   for (const side of [1, -1]) {
     const recent = { kind: [], style: [], tint: [], shop: [] }, remember = (k, v, n) => { recent[k] = [v, ...recent[k]].slice(0, n); return v; };
-    const gaps = [...crosses.filter(c => side > 0 ? c.right : c.left), { a: length + 40, b: length + 40 }];
+    const gaps = [...crosses.filter(c => side > 0 ? c.right : c.left), ...trip.ramps.filter(r => r.side === side).map(r => ({ a: r.la, b: r.lb })), { a: length + 40, b: length + 40 }].sort((p, q) => p.a - q.a);
     let s = -40;
     for (const g of gaps) {
       const begin = s;
       while (g.a - 1 - s >= 7) {
-        const left = g.a - 1 - s, here = spanAt(trip, s + 6), big = MAJOR.includes(here.cls), real = marks.find(m => m.side === side && !m.used && m.s >= s && m.s < s + 12);
+        const left = g.a - 1 - s, here = spanAt(trip, s + 6), big = MAJOR.includes(here.cls), shop = marks.find(m => m.side === side && !m.used && m.s >= s && m.s < s + 12);
         // 類型：不和前兩棟相同；有真實店家的位置一定蓋有店面的房子
-        const open = KINDS.filter(k => k[3] <= left && !recent.kind.includes(k[0]) && !(real && ['park', 'parking', 'mural'].includes(k[0]))), list = open.length ? open : [KINDS[0]];
+        const open = KINDS.filter(k => k[3] <= left && !recent.kind.includes(k[0]) && !(shop && ['park', 'parking', 'mural'].includes(k[0]))), list = open.length ? open : [KINDS[0]];
         let roll = rnd() * list.reduce((a, k) => a + k[big ? 1 : 2], 0); const kind = list.find(k => (roll -= k[big ? 1 : 2]) <= 0) ?? list[0];
         let w = kind[3] + rnd() * (kind[4] - kind[3]); if (left - w < 7) w = Math.min(left, kind[4] + 7);
         const mid = s + w / 2, lot = { s0: s, s1: s + w, side, kind: kind[0], corner: [s === begin, g.a - 1 - s - w < 7] }; s += w;   // corner：前後兩側是否面對路口
         const qs = [lot.s0, mid, lot.s1].map(x => spanAt(trip, x));
         if (qs.some(x => x.fast) || [lot.s0, mid, lot.s1].some(x => formAt(trip, x).form !== 'ground')) continue;   // 國道、橋上、隧道裡沒有街屋
-        lot.lat = side > 0 ? Math.max(...qs.map(x => x.width + sidewalk(x))) : -Math.max(...qs.map(x => x.leftWidth + sidewalk(x)));
+        lot.lat = side * Math.max(...[lot.s0, mid, lot.s1].map((x, i) => (side > 0 ? rightAt : leftAt)(qs[i], x) + sidewalk(qs[i])));
         lot.depth = 11 + rnd() * 4;
         const spot = x => path.pt(x, lot.lat + side * lot.depth / 2), c = spot(mid), gx = c[0] / 16, gy = c[1] / 16;
         if ([lot.s0 + 1, mid, lot.s1 - 1].some(x => onRoute(trip, spot(x), lot.depth / 2 - 1.5, mid))) continue;   // 不蓋在路線的其他路段上
@@ -350,6 +436,7 @@ function makeLots(trip, pois) {
         const h = skyline(mid);
         lot.floors = { shophouse: 2 + Math.floor(rnd() * 3 + h * 2), apartment: 4 + Math.floor(rnd() * 4 + h * 4), office: 7 + Math.floor(rnd() * 6 + h * 9), lowrise: Math.floor(rnd() * 1.6) }[lot.kind] ?? 0;
         if (!big && lot.kind !== 'office') lot.floors = Math.min(lot.floors, 6);
+        const built = lot.floors > 1 && real.find(b => b.side === side && Math.abs(b.s - mid) < w / 2 + 3); if (built) lot.floors = clamp(built.n, 1, 30);
         remember('kind', lot.kind, 2);
         lot.style = remember('style', pick(kind[5], recent.style), 2); lot.tint = remember('tint', pick([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], recent.tint), 4); lot.seed = Math.floor(rnd() * 1e6); lot.shops = [];
         if (['park', 'parking', 'mural'].includes(lot.kind)) { lots.push(lot); continue; }
