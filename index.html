@@ -6,49 +6,72 @@
 <title>車道引導</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;height:100dvh;display:flex;flex-direction:column;background:#10231d;color:#fff;font-family:system-ui,"Noto Sans TC",sans-serif}
-header{padding:max(10px,env(safe-area-inset-top)) 16px 8px;display:grid;gap:6px}
-#dist{font-size:18px;color:#9fe1cb;margin:0;min-height:1.3em}
-#msg{font-size:24px;font-weight:700;line-height:1.3;margin:0;min-height:2.6em}
-.row{display:flex;align-items:center;gap:6px;font-size:14px;color:#b9d8cc}
-.row>b{width:36px;flex:none;font-weight:400}
-.lanes{flex:1;display:flex;gap:5px;min-height:46px}
-.lane{flex:1 1 0;min-width:0;max-width:56px;height:46px;border:1px solid #4d7a69;border-radius:8px;display:grid;place-content:center;text-align:center;line-height:1.1;font-size:17px;color:#b9d8cc}
+html{scroll-behavior:smooth}
+body{margin:0;background:#10151d;color:#fff;font-family:system-ui,"Noto Sans TC",sans-serif}
+/* 第一屏：3D 畫面占滿視窗，資訊疊在上面 */
+#stage{position:relative;height:100vh;height:100dvh;overflow:hidden;background:#9fb9d0}
+body:not(.on) #stage{display:none}
+#cv{position:absolute;inset:0;width:100%;height:100%;display:block}
+#stage::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(rgba(6,10,18,.55),rgba(6,10,18,.2) 22%,transparent 34%,transparent 82%,rgba(6,10,18,.42))}
+.hud{position:absolute;z-index:1;pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,.75)}
+header.hud{inset:0 0 auto 0;padding:max(14px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left));display:grid;gap:6px;max-width:460px}
+.goal{border-left:4px solid #3ff0b4;padding-left:12px;display:grid;gap:2px}
+#dist{font-size:17px;color:#8ff5d2;margin:0;min-height:1.3em}
+#msg{font-size:23px;font-weight:700;line-height:1.3;margin:0}
+.row{display:flex;align-items:center;gap:6px;font-size:13px;color:#dbe5ef}
+.row>b{width:32px;flex:none;font-weight:400}
+.lanes{flex:1;display:flex;gap:5px;min-height:42px}
+.lane{flex:1 1 0;min-width:0;max-width:52px;height:42px;border:1px solid rgba(255,255,255,.4);border-radius:7px;background:rgba(10,16,26,.55);display:grid;place-content:center;text-align:center;line-height:1.1;font-size:16px;color:#e3ebf3}
 .lane small{font-size:12px}
-.lane.on{background:#1d9e75;border-color:#9fe1cb;color:#fff;font-weight:700}
+.lane.on{background:#12996c;border-color:#9ff7d8;color:#fff;font-weight:700}
+#next .lane{height:36px;font-size:14px}#next{min-height:36px}
 .guess .lane{border-style:dashed}
-.gap{width:7px;background:#3b6d11;border-radius:4px}
-#note{margin:0;font-size:13px;color:#fac775;min-height:1.3em}
-#cv{flex:1;min-height:0;width:100%;display:block;background:#c9dbe8}
-footer{padding:10px 16px max(10px,env(safe-area-inset-bottom));display:grid;gap:8px;background:#17332a}
-#status{margin:0;font-size:14px;color:#cfe6dc;min-height:1.4em}
-#status.bad{color:#fac775}
+.gap{width:6px;background:#5a9a34;border-radius:3px}
+#note{margin:0;font-size:13px;color:#ffd27d}
+#live{margin:0;font-size:12px;color:#cfd9e4}#live.bad{color:#ffd27d;font-size:14px}
+body:not([data-view=drive]) #live{display:none}
+#map{left:max(14px,env(safe-area-inset-left));bottom:max(18px,env(safe-area-inset-bottom));width:124px;height:124px;border-radius:50%;padding:3px;background:conic-gradient(#39d7ff,#8a5bff,#ff5fc4,#39d7ff)}
+#road{right:max(18px,env(safe-area-inset-right));bottom:max(70px,calc(env(safe-area-inset-bottom) + 58px));margin:0;font:italic 700 24px Georgia,"Noto Serif TC","PMingLiU",serif;letter-spacing:.04em;text-align:right;max-width:52vw}
+#down{position:absolute;z-index:2;right:max(16px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));min-height:44px;background:rgba(10,16,26,.62);border-color:rgba(255,255,255,.4)}
+/* 第二屏：控制鈕 */
+#panel{padding:18px 16px max(24px,env(safe-area-inset-bottom));display:grid;gap:10px;max-width:640px;margin:0 auto}
+#panel h1{font-size:24px;margin:max(6px,env(safe-area-inset-top)) 0 4px}
+#status{margin:0;font-size:15px;line-height:1.5;color:#cfdae6;min-height:1.5em}
+#status.bad{color:#ffd27d}
 .bar{display:flex;gap:8px;align-items:center}
-button,select,input{font:inherit;font-size:16px;min-height:46px;border-radius:10px;border:1px solid #4d7a69;background:#214a3c;color:#fff;padding:0 14px;min-width:0}
+button,select,input{font:inherit;font-size:16px;min-height:48px;border-radius:10px;border:1px solid #46566c;background:#222d3d;color:#fff;padding:0 14px;min-width:0}
 input[type=search]{flex:1;background:#fff;color:#111}
 input[type=range]{flex:1;padding:0;min-height:32px}
-.go{background:#1d9e75;border-color:#9fe1cb;font-weight:700}
+.go{background:#12996c;border-color:#7fe9c4;font-weight:700}
 .wide{flex:1}
 button:disabled{opacity:.6}
-:focus-visible{outline:3px solid #fac775;outline-offset:2px}
-#picks{display:grid;gap:6px;max-height:34dvh;overflow:auto}
+:focus-visible{outline:3px solid #ffd27d;outline-offset:2px}
+#picks{display:grid;gap:6px}
 #picks button{text-align:left;padding:10px 14px;line-height:1.4}
-small.info{font-size:12px;color:#9dbfb1;line-height:1.5}
+small.info{font-size:12px;color:#93a3b5;line-height:1.6}
 form{display:grid;gap:8px;margin:0}
 body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-view=search] .run{display:none}
-@media (orientation:landscape) and (max-height:500px){body{display:grid;grid-template:auto 1fr/300px 1fr}#cv{grid-row:1/3;grid-column:2;height:100dvh}#msg{font-size:19px}footer{align-self:end;padding-top:4px;gap:6px}.lanes{min-height:36px}.lane{height:36px;font-size:14px}.info,.bar.slide{display:none}button,input,select{min-height:40px}}
+@media (orientation:landscape){#stage::after{background:linear-gradient(100deg,rgba(6,10,18,.6),rgba(6,10,18,.16) 30%,transparent 42%)}}
+@media (orientation:landscape) and (max-height:500px){header.hud{max-width:330px;gap:4px}#msg{font-size:19px}.lanes,#next{min-height:34px}.lane,#next .lane{height:34px;font-size:14px}#map{width:96px;height:96px}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
 </head>
 <body data-view="search">
-<header>
-  <p id="dist"></p>
-  <h1 id="msg">輸入目的地，開始測試</h1>
-  <div class="row run"><b>現在</b><span id="now" class="lanes"></span></div>
-  <div class="row run"><b>接著</b><span id="next" class="lanes"></span></div>
-  <p id="note" class="run"></p>
-</header>
-<canvas id="cv" role="img" aria-label="車道示意畫面"></canvas>
-<footer>
+<main id="stage">
+  <canvas id="cv" role="img" aria-label="車道示意畫面"></canvas>
+  <header class="hud">
+    <div class="goal"><p id="dist"></p><p id="msg"></p></div>
+    <div class="row"><b>現在</b><span id="now" class="lanes"></span></div>
+    <div class="row"><b>接著</b><span id="next" class="lanes"></span></div>
+    <p id="note"></p>
+    <p id="live" aria-hidden="true"></p>
+  </header>
+  <canvas id="map" class="hud" width="248" height="248" aria-hidden="true"></canvas>
+  <p id="road" class="hud"></p>
+  <button id="down">▾ 控制鈕</button>
+</main>
+<section id="panel">
+  <h1 class="search">輸入目的地，開始測試</h1>
   <p id="status" role="status">紅色車是示範車，代表該走的車道，不是你的位置。</p>
   <form id="find" class="search">
     <input type="search" id="from" placeholder="起點：目前位置" aria-label="起點，空白代表目前位置" autocomplete="off">
@@ -56,18 +79,21 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
   </form>
   <div id="picks" class="search"></div>
   <select id="preset" class="search" aria-label="示範路線"><option value="">或選一條示範路線（已手標車道）</option></select>
-  <div class="bar run"><button id="gps" class="go wide">開始 GPS</button><button id="voice" aria-pressed="true">語音開</button><button id="light" aria-label="光線">自動</button></div>
-  <div class="bar trip"><button id="sim" class="wide">模擬行駛</button><button id="again" class="wide">重選目的地</button></div>
-  <div class="bar trip slide"><input type="range" id="pos" min="0" value="0" aria-label="模擬位置"></div>
+  <div class="bar run"><button id="gps" class="go wide">開始 GPS</button><button id="sim" class="wide trip">模擬行駛</button></div>
+  <div class="bar run"><button id="voice" class="wide" aria-pressed="true">語音開</button><button id="light" class="wide" aria-label="光線">自動</button></div>
+  <div class="bar trip"><input type="range" id="pos" min="0" value="0" aria-label="模擬位置"></div>
+  <button id="again" class="trip">重選目的地</button>
   <small class="info search">按下規劃時，地址和起點會送到 ArcGIS 與 OpenStreetMap 的公開服務查詢；導航中離開路線時，會再送出當時位置重新規劃。</small>
-  <small class="info trip">請由副駕操作，一切以現場標線、號誌為準。招牌：有店名的是 OSM 實際店家，只有類別的由程式產生。<br>© OpenStreetMap contributors · Valhalla · Powered by Esri · 國土測繪中心</small>
-</footer>
+  <small class="info run">請由副駕操作，一切以現場標線、號誌為準。招牌：有店名的是 OSM 實際店家，只有類別的由程式產生。<br>© OpenStreetMap contributors · Valhalla · Powered by Esri · 國土測繪中心</small>
+</section>
 <script type="module">
 import { LINE, SEG, CROSS, PRESETS } from './lane.js';
-import { buildTrip, laneAt, needReroute, readFix, spanAt } from './nav.js';
+import { buildTrip, cue, laneAt, needReroute, readFix, simSpeed, spanAt } from './nav.js';
 import { geocode, fetchRoute, fetchStreet, meters, prepend } from './services.js';
 const $ = id => document.getElementById(id), view = v => document.body.dataset.view = v;
-const status = (t, bad) => { if ($('status').textContent !== t) $('status').textContent = t; $('status').className = bad ? 'bad' : ''; };
+const status = (t, bad) => { for (const el of [$('status'), $('live')]) { if (el.textContent !== t) el.textContent = t; el.className = bad ? 'bad' : ''; } };
+const toTop = () => scrollTo(0, 0), toPanel = () => $('panel').scrollIntoView();
+$('down').onclick = toPanel;
 let world, trip, s = 0, mode = '', fix = null, watch, lock, last = 0, spoken = '', voice = true, here = null;
 let dest = null, known = { tags: {}, pois: [] }, job = 0, lost = '', drift = {}, arrived = false;   // 重新規劃用
 import('./scene.js').then(m => { world = m.createScene($('cv')); new ResizeObserver(() => { world.resize(); paint(); }).observe($('cv')); if (trip) { shine(); world.load(trip); } paint(); })
@@ -87,7 +113,8 @@ async function busy(work) {
   try { await work(); } catch (e) { console.error(e); status(e.name === 'TimeoutError' ? '查詢逾時，請再試一次。' : e.name === 'TypeError' ? '連不上查詢服務，請確認網路。' : e.message, true); }
   $('plan').disabled = false;
 }
-function use(route) { trip = buildTrip({ ...route, ...known }, { LINE, SEG, CROSS }); $('pos').max = Math.floor(trip.length); shine(); world?.load(trip); }
+function use(route) { trip = buildTrip({ ...route, ...known }, { LINE, SEG, CROSS }); trip.dots = Array.from({ length: Math.ceil(trip.length / 6) + 1 }, (_, i) => trip.path.at(Math.min(i * 6, trip.length)));
+  $('pos').max = Math.floor(trip.length); document.body.classList.add('on'); shine(); world?.load(trip); }
 const learn = street => { known = { tags: { ...known.tags, ...street.tags }, pois: street.pois }; };
 async function go(from, to) {
   job++; $('picks').replaceChildren(); status('規劃路線中…');
@@ -97,7 +124,7 @@ async function go(from, to) {
   known = { tags: {}, pois: [] }; if (street) learn(street);
   dest = to; use(route);
   const share = f => Math.round(100 * trip.spans.reduce((a, q) => a + (f(q) ? q.end - q.s : 0), 0) / trip.length);
-  s = 0; spoken = ''; $('pos').value = 0; view('trip');
+  s = 0; spoken = ''; $('pos').value = 0; view('trip'); toTop();
   status(`${from.name} → ${to.name}，${(trip.length / 1000).toFixed(1)} 公里。車道數有資料 ${share(q => q.src !== 'guess')}%，箭頭有資料 ${share(q => q.arrows)}%。` + (street ? '' : ' 車道與店家資料這次沒讀到，全部是推估。'), !street);
   paint();
 }
@@ -130,7 +157,7 @@ $('find').onsubmit = e => { e.preventDefault(); busy(async () => {
 }); };
 PRESETS.forEach((p, i) => $('preset').add(new Option(p.name, i)));
 $('preset').onchange = e => { const p = PRESETS[e.target.value]; e.target.value = ''; if (p) busy(() => go(p.from, p.to)); };
-$('again').onclick = () => { stop(); view('search'); $('dist').textContent = ''; $('msg').textContent = '輸入目的地，開始測試'; status('紅色車是示範車，代表該走的車道，不是你的位置。'); };
+$('again').onclick = () => { stop(); view('search'); toPanel(); status('紅色車是示範車，代表該走的車道，不是你的位置。'); };
 
 // ---- 提示 ----
 const text = (el, t) => { if (el.textContent !== t) el.textContent = t; };
@@ -143,9 +170,12 @@ function lanes(el, q, lane) {
     return q.island === i + 1 ? [e, g] : [e];
   }).flat());
 }
+let spokeAt = 0, speed = 0;
 function say(key, t) {
   if (!voice || !mode || spoken === key || !('speechSynthesis' in window)) return;
-  spoken = key; speechSynthesis.cancel();
+  // 上一句還沒說完就先等（最多 9 秒，避免瀏覽器卡在說話狀態），不切斷
+  if (speechSynthesis.speaking && performance.now() - spokeAt < 9000) return;
+  spoken = key; spokeAt = performance.now(); speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-TW'; speechSynthesis.speak(u);
 }
 const NOTE = { guess: '這段沒有車道資料，車道數是推估', count: '這段沒有箭頭資料，依轉彎方向推估', label: '', osm: '' };
@@ -154,6 +184,7 @@ function paint(moving) {
   const q = spanAt(trip, s), lane = laneAt(trip, s), e = trip.events.find(x => x.s > s + .5);
   world?.render(s, q.src !== 'guess' && !lost, moving);
   if (lost) { text($('dist'), '示範車暫停'); text($('msg'), lost); lanes($('now')); lanes($('next')); text($('note'), ''); return; }
+  text($('road'), trip.spans.findLast(x => x.name && x.s <= s)?.name ?? ''); drawMap();
   lanes($('now'), q, lane); text($('note'), q.unsure ? '這段標線待現場確認' : NOTE[q.src]);
   if (mode === 'gps' && s > trip.length - 40) arrived = true;
   if (!e || s >= trip.length - 1) { text($('dist'), '完成'); text($('msg'), '到達目的地'); lanes($('next')); return; }
@@ -161,7 +192,17 @@ function paint(moving) {
   text($('dist'), near ? d < 8 ? '現在' : `${Math.round(d / 10) * 10} 公尺後` : `${d < 1000 ? Math.round(d / 50) * 50 + ' 公尺' : (d / 1000).toFixed(1) + ' 公里'}後有變化`);
   text($('msg'), near ? e.text : `走第 ${lane} 車道`); lanes($('next'), spanAt(trip, ahead), laneAt(trip, ahead));
   $('cv').setAttribute('aria-label', `目前 ${q.n} 線，走第 ${lane} 車道；接著${e.text}`);
-  if (d <= 25) say(e.s + 'now', e.text); else if (near && d > 60) say(e.s + 'pre', `前方 ${Math.round(d / 10) * 10} 公尺，${e.text}`);
+  const c = cue(d, speed); if (c) say(e.s + c, c === 'now' ? e.text : `前方 ${Math.round(d / 10) * 10} 公尺，${e.text}`);
+}
+
+// 小地圖：行進方向朝上，綠線是路線，灰線是交會的路
+function drawMap() {
+  const x = $('map').getContext('2d'), R = 124, k = .78, p = trip.path.at(s), d = trip.path.dir(s), to = ([a, b]) => { const u = a - p[0], v = b - p[1]; return [R + (u * d[1] - v * d[0]) * k, R + 34 - (u * d[0] + v * d[1]) * k]; };
+  x.clearRect(0, 0, 248, 248); x.save(); x.beginPath(); x.arc(R, R, 121, 0, 7); x.clip(); x.fillStyle = 'rgba(14,20,31,.9)'; x.fillRect(0, 0, 248, 248); x.lineCap = x.lineJoin = 'round';
+  x.strokeStyle = '#5b6b80'; for (const c of trip.crosses) if (Math.abs(c.a - s) < 260) for (const m of c.arms) { const o = trip.path.at(m.s), h = m.heading * Math.PI / 180; x.lineWidth = m.half * 1.3; x.beginPath(); x.moveTo(...to(o)); x.lineTo(...to([o[0] + Math.sin(h) * 260, o[1] + Math.cos(h) * 260])); x.stroke(); }
+  const near = trip.dots.slice(Math.max(0, Math.floor((s - 160) / 6)), Math.ceil((s + 300) / 6) + 1); for (const [c, w] of [['#5b6b80', 17], ['#3ff0b4', 8]]) { x.strokeStyle = c; x.lineWidth = w; x.beginPath(); near.forEach(q => x.lineTo(...to(q))); x.stroke(); }
+  x.fillStyle = '#fff'; x.strokeStyle = '#b3260f'; x.lineWidth = 5; x.beginPath(); x.moveTo(R, R + 14); x.lineTo(R + 14, R + 48); x.lineTo(R, R + 40); x.lineTo(R - 14, R + 48); x.closePath(); x.stroke(); x.fill();
+  x.font = '700 22px system-ui'; x.textAlign = 'center'; x.textBaseline = 'middle'; const n = Math.atan2(-d[0], d[1]); x.fillText('N', R + Math.sin(n) * 104, R - Math.cos(n) * 104); x.restore();
 }
 
 // ---- 位置：模擬或 GPS ----
@@ -169,10 +210,10 @@ function frame(t) {
   if (!mode) return;
   const dt = Math.min(.1, (t - last) / 1000 || 0); last = t;
   if (mode === 'sim') {
-    s = Math.min(trip.length, s + dt * 40 / 3.6 * 2); $('pos').value = s;   // 時速 40 公里的 2 倍速
-    if (s >= trip.length) return stop('模擬結束。');
+    speed += Math.max(-3 * dt, Math.min(2 * dt, simSpeed(trip, s) - speed)); s = Math.min(trip.length, s + speed * dt); $('pos').value = s;
+    if (s >= trip.length - .5) return stop('模擬結束。');
   } else if (fix) {
-    const age = (Date.now() - fix.t) / 1000;
+    const age = (Date.now() - fix.t) / 1000; speed = fix.speed;
     if (age > 5) status('GPS 訊號中斷，示範車先停在最後位置。', true);
     const goal = fix.s + fix.speed * Math.min(2, age), gap = goal - s;       // 用車速補 GPS 的延遲，最多補 2 秒
     if (Math.abs(gap) > 60) s = goal; else if (gap > 0 || gap < -15) s += gap * Math.min(1, dt * 3);
@@ -187,12 +228,12 @@ function stop(note) {
   paint();
 }
 function start(m) {
-  stop(); mode = m; spoken = ''; last = 0; view('drive'); $('gps').textContent = '停止';
+  stop(); mode = m; spoken = ''; last = speed = 0; view('drive'); toTop(); $('gps').textContent = '停止';
   navigator.wakeLock?.request('screen').then(l => mode ? lock = l : l.release(), () => {});
   say('start', '開始');                                      // iPhone 要在按下按鈕時先發聲，之後的語音才不會被擋
   requestAnimationFrame(frame);
 }
-$('sim').onclick = () => { if (s >= trip.length - 1) s = 0; start('sim'); status('模擬行駛中（時速 40 公里的 2 倍速）。'); };
+$('sim').onclick = () => { if (s >= trip.length - 1) s = 0; start('sim'); status('模擬行駛中，時速約 36 公里，轉彎會減速。'); };
 $('gps').onclick = () => {
   if (mode) return stop('已停止。');
   if (!navigator.geolocation || !isSecureContext) return status('這個網址不能使用 GPS，要用 https 開啟。', true);

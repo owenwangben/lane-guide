@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, SEG, CROSS } from './lane.js';
-import { allowedLanes, buildTrip, carLat, carPoint, laneAt, makePath, needReroute, onRoute, readFix, spanAt, sunAt } from './nav.js';
+import { allowedLanes, buildTrip, cue, carLat, carPoint, laneAt, makePath, needReroute, onRoute, readFix, simSpeed, spanAt, sunAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
 const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, { LINE, SEG, CROSS })]));
@@ -71,4 +71,14 @@ for (const [id, t] of Object.entries(trips)) for (const side of [1, -1]) {
 // 太陽：台北 2026-12-30 正午約 42 度、在正南方；晚上七點在地平線下
 const noon = sunAt(Date.UTC(2026, 11, 30, 4), 121.55, 25.06); near(noon.alt, 41.7, 1, '正午太陽高度'); near(noon.az, 180, 5, '正午太陽方位');
 assert(sunAt(Date.UTC(2026, 11, 30, 11), 121.55, 25.06).alt < -15);
+// 語音跟得上模擬車速：照頁面的規則播放（上一句沒說完就等），每個提示都要在到達前開始說
+for (const [id, t] of Object.entries(trips)) {
+  let v = 0, until = 0, clock = 0, said = ''; const heard = new Map();
+  for (let s = 0; s < t.length - 1 && clock < 9e4; clock += .1) {
+    v += Math.max(-.3, Math.min(.2, simSpeed(t, s) - v)); s += v * .1; assert(v <= 10.01, '模擬車速過快');
+    const e = t.events.find(x => x.s > s + .5), k = e && cue(e.s - s, v); if (!k || said === e.s + k || clock < until) continue;
+    said = e.s + k; until = clock + .6 + (e.text.length + (k === 'pre' ? 8 : 0)) * .21; if (!heard.has(e)) heard.set(e, e.s - s);
+  }
+  for (const e of t.events) if (e.s > 30) assert(heard.get(e) > 3, `${id} ${Math.round(e.s)}m「${e.text}」來不及說`);
+}
 console.log(`全部通過（${Object.keys(trips).length} 條路線，${Math.round(Object.values(trips).reduce((a, t) => a + t.length, 0) / 1000)} 公里）`);

@@ -276,6 +276,15 @@ export function needReroute(st, fix, { longitude, latitude }, now) {
   return true;
 }
 
+// ---- 模擬車速與語音時機 ----
+// 模擬的目標車速（公尺/秒）：平常時速 36 公里，轉彎與圓環約 20 公里，快到終點時慢下來
+export function simSpeed(trip, s) {
+  const slow = trip.turns.some(t => t.dir && s > t.stop - 28 && s < t.s + 14) || trip.islands.some(o => s > o.a - 25 && s < o.b);
+  return Math.min(slow ? 5.6 : 10, Math.max(1.5, (trip.length - s) / 3));
+}
+// 離提示點 d 公尺時該說什麼：pre 預告（約 7–15 秒前）、now 即將到達（約 4 秒前）
+export const cue = (d, speed) => d <= Math.max(25, speed * 4) ? 'now' : d <= Math.max(150, speed * 13) && d > Math.max(60, speed * 7) ? 'pre' : null;
+
 // ---- 沿街建地與店面：同一條路每次產生的結果都一樣 ----
 export function random(seed) { let a = seed | 0; return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const GENERIC = ['早餐店', '小吃', '咖啡', '藥局', '便利商店', '麵包店', '髮廊', '五金行', '文具行', '水果行', '洗衣店', '診所', '麵館', '飲料店', '眼鏡行', '機車行', '書店', '花店', '自行車行', '寵物店', '牙醫', '熱炒', '茶行', '服飾店'];

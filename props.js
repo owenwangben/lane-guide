@@ -39,12 +39,16 @@ export class Geo {
 
 const BOX = new THREE.BoxGeometry(1, 1, 1), ROD = new THREE.CylinderGeometry(.5, .5, 1, 8), TAPER = new THREE.CylinderGeometry(.34, .5, 1, 7), TANK = new THREE.CylinderGeometry(.5, .5, 1, 14), BALL = new THREE.SphereGeometry(.5, 8, 6);
 
+// 接觸陰影：物體腳下的柔和暗影，讓東西看起來「站在」地上
+export function contact(G, [x, y, z], rx, rz, ry = 0) { const C = Math.cos(ry), S = Math.sin(ry), at = (a, b) => [x + a * C + b * S, y + .014, z - a * S + b * C]; G.shade.quad(at(-rx, -rz), at(rx, -rz), at(rx, rz), at(-rx, rz), UP, [.005, .01, .495, .99]); }
+
 // ---- 樹 ----
 const CELL = { round: [0, .5, .5, 1], bloom: [.5, .5, 1, 1], shrub: [.5, 0, 1, .5] };
 export function tree(G, [x, y, z], type, size, rnd) {
+  contact(G, [x, y, z], size * (type === 'shrub' ? .95 : .8), size * (type === 'shrub' ? .95 : .8));
   if (type === 'palm') {
     const h = 5.6 * size + rnd() * 1.8, lx = rnd() * 1.4 - .7, lz = rnd() * 1.4 - .7, S = [0, .06, .2, .4, .6, .8, .93, 1];
-    G.plain.tube(S.map(t => [x + lx * t * t, y + h * t, z + lz * t * t]), S.map(t => (.24 - .1 * t + (t < .05 ? .07 : 0) + (t > .9 ? .03 : 0)) * size), S.map((t, i) => mul([.5, .45, .38], .88 + (i % 2) * .14)));
+    G.plain.tube(S.map(t => [x + lx * t * t, y + h * t, z + lz * t * t]), S.map(t => (.24 - .1 * t + (t < .05 ? .07 : 0) + (t > .9 ? .03 : 0)) * size), S.map((t, i) => mul([.3, .26, .21], .85 + (i % 2) * .2)));
     const top = [x + lx, y + h, z + lz], n = 13;
     for (let i = 0; i < n; i++) {
       const a = i / n * 6.283 + rnd() * .3, d = [Math.cos(a), Math.sin(a)], s = [-d[1], d[0]], len = (2.6 + rnd() * .7) * size, lift = .75 - (i % 3) * .5, k = .85 + rnd() * .4, w = .75 * size;
@@ -53,11 +57,11 @@ export function tree(G, [x, y, z], type, size, rnd) {
     }
     return;
   }
-  const shrub = type === 'shrub', h = shrub ? 0 : (2.3 + rnd() * .7) * size, R = shrub ? .8 * size : (1.55 + rnd() * .35) * size, cy = y + (shrub ? .55 * size : h + R * .72), n = shrub ? 4 : 12, uv = CELL[type];
-  if (!shrub) { G.plain.add(TAPER, { x, y: y + h * .55, z, sx: .3 * size, sz: .3 * size, sy: h * 1.1 }, [.34, .28, .22]); for (let i = 0; i < 3; i++) { const a = rnd() * 6.28; G.plain.add(TAPER, { x: x + Math.cos(a) * .32 * size, y: y + h + .35 * size, z: z + Math.sin(a) * .32 * size, sx: .15 * size, sz: .15 * size, sy: 1.3 * size }, [.32, .26, .2]); } }
+  const shrub = type === 'shrub', h = shrub ? 0 : (3 + rnd() * .8) * size, R = shrub ? .8 * size : (1.55 + rnd() * .35) * size, cy = y + (shrub ? .5 * size : h + R * .72), n = shrub ? 5 : 14, uv = CELL[type];
+  if (!shrub) { G.plain.add(TAPER, { x, y: y + h * .55, z, sx: .3 * size, sz: .3 * size, sy: h * 1.1 }, [.17, .13, .095]); for (let i = 0; i < 3; i++) { const a = rnd() * 6.28; G.plain.add(TAPER, { x: x + Math.cos(a) * .32 * size, y: y + h + .35 * size, z: z + Math.sin(a) * .32 * size, sx: .15 * size, sz: .15 * size, sy: 1.3 * size }, [.15, .115, .085]); } }
   for (let i = 0; i < n; i++) {
     const a = i * 2.4 + rnd(), v = shrub ? 0 : (rnd() * 1.5 - .7), r = R * .62 * Math.sqrt(rnd()), c = [x + Math.cos(a) * r, cy + v * R * .62, z + Math.sin(a) * r], b = rnd() * 6.283, tilt = shrub ? 0 : rnd() * 1.1 - .55, hs = R * (.78 + rnd() * .24);
-    const right = [Math.cos(b) * hs, 0, Math.sin(b) * hs], up = [-Math.sin(b) * Math.sin(tilt) * hs, Math.cos(tilt) * hs, Math.cos(b) * Math.sin(tilt) * hs], k = (.74 + .3 * (v + .7) / 1.4) * (.9 + rnd() * .25);
+    const right = [Math.cos(b) * hs, 0, Math.sin(b) * hs], up = [-Math.sin(b) * Math.sin(tilt) * hs, Math.cos(tilt) * hs, Math.cos(b) * Math.sin(tilt) * hs], k = (.95 + .5 * (v + .7) / 1.4) * (.9 + rnd() * .3);
     const pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([p, q]) => c.map((o, j) => o + right[j] * p + up[j] * q)), N = pts.map(p => { const d = [p[0] - x, (p[1] - cy) + R * .5, p[2] - z], l = Math.hypot(...d) || 1; return d.map(o => o / l); });
     G.leaf.quad(...pts, [0, 0, 1], uv, [k, k, k], N);
   }
@@ -71,23 +75,42 @@ function loft(st, N = 18, pw = 4.5) {                       // st：[x, 半寬, 
   for (const [s, f] of [[0, 1], [st.length - 1, 0]]) { const k = pos.length / 3, [x, , a, b] = st[s]; pos.push(x, (a + b) / 2, 0); for (let i = 0; i < N; i++) { const p = s * N + i, q = s * N + (i + 1) % N; idx.push(...(f ? [k, p, q] : [k, q, p])); } }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); return g;
 }
-const BODY = [
-  { body: loft([[-2.2, .7, .42, .82], [-2.1, .84, .32, .95], [-1.4, .9, .24, 1], [.7, .9, .24, .96], [1.6, .88, .26, .86], [2.05, .8, .32, .74], [2.2, .62, .42, .64]], 12), top: loft([[-1.7, .6, .9, .98], [-1.1, .7, .9, 1.38], [.1, .7, .9, 1.4], [.9, .64, .86, .98]], 10) },
-  { body: loft([[-2.1, .8, .45, 1.0], [-2, .9, .34, 1.12], [1, .92, .32, 1.12], [1.8, .9, .34, 1.0], [2.15, .72, .46, .8]], 12), top: loft([[-2, .72, 1.05, 1.5], [-1.7, .78, 1.05, 1.72], [.4, .77, 1.05, 1.7], [1.15, .7, 1.02, 1.12]], 10) },
-  { body: loft([[-1.75, .72, .4, .95], [-1.65, .82, .3, 1.05], [.8, .83, .28, 1], [1.5, .78, .32, .84], [1.7, .6, .42, .7]], 12), top: loft([[-1.65, .62, 1, 1.3], [-1.3, .68, 1, 1.5], [.2, .68, .98, 1.5], [1, .6, .92, 1]], 10) },
+const MODELS = [                                            // 轎車、休旅車、小車、廂型車
+  { body: loft([[-2.2, .7, .42, .82], [-2.1, .84, .32, .95], [-1.4, .9, .24, 1], [.7, .9, .24, .96], [1.6, .88, .26, .86], [2.05, .8, .32, .74], [2.2, .62, .42, .64]], 14, 5.5), top: loft([[-1.7, .6, .9, .98], [-1.1, .7, .9, 1.38], [.1, .7, .9, 1.4], [.9, .64, .86, .98]], 12), roof: loft([[-1.2, .6, 1.3, 1.36], [-1, .685, 1.28, 1.415], [.05, .685, 1.3, 1.43], [.25, .6, 1.3, 1.365]], 10), x: 2.13, y: .74 },
+  { body: loft([[-2.1, .8, .45, 1.0], [-2, .9, .34, 1.12], [1, .92, .32, 1.12], [1.8, .9, .34, 1.0], [2.15, .72, .46, .8]], 14, 5.5), top: loft([[-2, .72, 1.05, 1.5], [-1.7, .78, 1.05, 1.72], [.4, .77, 1.05, 1.7], [1.15, .7, 1.02, 1.12]], 12), roof: loft([[-1.85, .66, 1.6, 1.66], [-1.6, .765, 1.58, 1.75], [.3, .755, 1.58, 1.73], [.5, .66, 1.6, 1.66]], 10), x: 2.06, y: .88 },
+  { body: loft([[-1.75, .72, .4, .95], [-1.65, .82, .3, 1.05], [.8, .83, .28, 1], [1.5, .78, .32, .84], [1.7, .6, .42, .7]], 14, 5.5), top: loft([[-1.65, .62, 1, 1.3], [-1.3, .68, 1, 1.5], [.2, .68, .98, 1.5], [1, .6, .92, 1]], 12), roof: loft([[-1.45, .58, 1.4, 1.45], [-1.2, .665, 1.38, 1.53], [.15, .665, 1.38, 1.53], [.3, .58, 1.4, 1.46]], 10), x: 1.7, y: .8 },
+  { body: loft([[-2.3, .86, .45, 1.3], [-2.2, .9, .35, 1.5], [1.6, .9, .35, 1.4], [2.1, .82, .4, 1.0], [2.25, .7, .5, .85]], 14, 6), top: loft([[-2.2, .78, 1.4, 1.9], [-2, .82, 1.4, 2], [1.1, .8, 1.35, 1.98], [1.75, .74, 1.3, 1.42]], 12), roof: loft([[-2.15, .76, 1.86, 1.95], [-1.95, .805, 1.85, 2.04], [1, .79, 1.85, 2.02], [1.2, .7, 1.87, 1.95]], 10), x: 2.22, y: .9 },
 ];
-const PAINTS = [[.82, .83, .85], [.06, .07, .08], [.42, .45, .48], [.45, .05, .05], [.07, .14, .3], [.75, .73, .68], [.12, .24, .2], [.88, .62, .08]];
-export function parkedCar(G, [x, y, z], ry, rnd) {
-  const m = BODY[Math.floor(rnd() * BODY.length)], c = PAINTS[Math.floor(rnd() * PAINTS.length)], C = Math.cos(ry), S = Math.sin(ry), at = (a, b, h) => ({ x: x + a * C + b * S, y: y + h, z: z - a * S + b * C, ry });
-  G.gloss.add(m.body, at(0, 0, 0), c); G.gloss.add(m.top, at(0, 0, 0), [.03, .04, .05]);
-  for (const a of [-1.28, 1.3]) for (const b of [-.8, .8]) { G.plain.add(TANKX, { ...at(a, b, .33), sx: .66, sy: .66, sz: .2 }, [.03, .03, .03]); G.steel.add(TANKX, { ...at(a, b * 1.03, .33), sx: .36, sy: .36, sz: .2 }, [.7, .7, .72]); }
-  for (const b of [-.6, .6]) G.plain.add(BOX, { ...at(-2.12, b, .8), sx: .1, sy: .13, sz: .32 }, [.5, .02, .02]);
+const PAINTS = [[.82, .83, .85], [.06, .07, .08], [.42, .45, .48], [.36, .03, .03], [.05, .11, .27], [.72, .7, .64], [.09, .2, .16], [.85, .55, .04], [.9, .9, .9], [.2, .21, .23]];
+// on：車燈亮（夜間行駛中的車）
+export function vehicle(G, [x, y, z], ry, rnd, on = false) {
+  const m = MODELS[Math.floor(rnd() * MODELS.length)], c = PAINTS[Math.floor(rnd() * PAINTS.length)], C = Math.cos(ry), S = Math.sin(ry), at = (a, b, h) => ({ x: x + a * C + b * S, y: y + h, z: z - a * S + b * C, ry });
+  contact(G, [x, y, z], 2.75, 1.35, ry); G.gloss.add(m.body, at(0, 0, 0), c); G.gloss.add(m.top, at(0, 0, 0), [.02, .025, .03]); G.gloss.add(m.roof, at(0, 0, 0), c);
+  const w = m.x * .62; for (const a of [-w, w]) for (const b of [-1, 1]) { G.plain.add(TANKX, { ...at(a, b * .8, .36), sx: .8, sy: .78, sz: .2 }, [.015, .015, .015]); G.plain.add(TANKX, { ...at(a, b * .83, .33), sx: .66, sy: .66, sz: .2 }, [.035, .035, .037]); G.steel.add(TANKX, { ...at(a, b * .845, .33), sx: .4, sy: .4, sz: .2 }, [.72, .73, .75]); }
+  for (const b of [-.6, .6]) { G[on ? 'light' : 'gloss'].add(BOX, { ...at(-m.x - .02, b, m.y), sx: .09, sy: .13, sz: .34 }, on ? [1.6, .05, .03] : [.42, .015, .015]); G[on ? 'light' : 'steel'].add(BOX, { ...at(m.x - .02, b * .95, m.y - .06), sx: .1, sy: .13, sz: .32 }, on ? [3.4, 3.1, 2.5] : [.85, .87, .9]); G.gloss.add(BALL, { ...at(.55, b * 1.55, m.y + .26), sx: .2, sy: .16, sz: .2 }, c); }
+  for (const e of [-1, 1]) G.plain.add(BOX, { ...at(e * (m.x + .05), 0, m.y - .28), sx: .04, sy: .15, sz: .4 }, [.8, .8, .78]);
 }
 const TANKX = new THREE.CylinderGeometry(.5, .5, 1, 14); TANKX.rotateX(Math.PI / 2);
+const SCOOT = { back: loft([[-.8, .08, .52, .66], [-.66, .16, .44, .76], [-.2, .175, .38, .76], [.04, .12, .34, .56]], 9, 3.4), seat: loft([[-.7, .09, .75, .82], [-.5, .15, .75, .9], [-.12, .14, .73, .85], [.04, .08, .73, .79]], 9, 4), shield: loft([[.3, .1, .3, .52], [.4, .2, .28, .98], [.5, .19, .36, 1.04], [.6, .09, .5, .96]], 9, 3.2) };
 export function scooter(G, [x, y, z], ry, rnd) {
+  contact(G, [x, y, z], 1.05, .42, ry);
   const c = PAINTS[Math.floor(rnd() * PAINTS.length)], C = Math.cos(ry), S = Math.sin(ry), at = (a, h) => ({ x: x + a * C, y: y + h, z: z - a * S, ry });
-  for (const a of [-.55, .6]) G.plain.add(TANKX, { ...at(a, .25), sx: .5, sy: .5, sz: .1 }, [.04, .04, .04]);
-  G.gloss.add(BALL, { ...at(-.42, .56), sx: 1.0, sy: .5, sz: .36 }, c); G.plain.add(BOX, { ...at(-.32, .8), sx: .8, sy: .1, sz: .3 }, [.05, .05, .05]); G.gloss.add(BOX, { ...at(.08, .32), sx: .6, sy: .1, sz: .3 }, c); G.gloss.add(BALL, { ...at(.52, .68), sx: .28, sy: .85, sz: .4 }, c); G.steel.add(BOX, { ...at(.44, 1.08), sx: .06, sy: .05, sz: .62 }, [.2, .2, .2]);
+  for (const [k, g, col] of [['back', G.gloss, c], ['seat', G.plain, [.04, .04, .045]], ['shield', G.gloss, c]]) g.add(SCOOT[k], at(0, 0), col);
+  for (const a of [-.56, .66]) G.steel.add(TANKX, { ...at(a, .25), sx: .24, sy: .24, sz: .115 }, [.6, .62, .64]);
+  for (const a of [-.56, .66]) G.plain.add(TANKX, { ...at(a, .25), sx: .5, sy: .5, sz: .1 }, [.04, .04, .04]);
+  G.plain.add(BOX, { ...at(.18, .33), sx: .42, sy: .06, sz: .3 }, [.1, .1, .1]); G.gloss.add(BALL, { ...at(.68, .42), sx: .42, sy: .18, sz: .16 }, c); G.steel.add(BOX, { ...at(.42, 1.07), sx: .05, sy: .05, sz: .62 }, [.12, .12, .13]); G.steel.add(BALL, { ...at(.6, .86), sx: .08, sy: .15, sz: .2 }, [.85, .87, .9]); G.gloss.add(BOX, { ...at(-.8, .66), sx: .05, sy: .08, sz: .18 }, [.42, .015, .015]); G.plain.add(BOX, { ...at(-.84, .48), sx: .03, sy: .16, sz: .24 }, [.75, .75, .72]);
+  for (const b of [-.26, .26]) { const p = at(.4, 1.24); G.plain.add(BALL, { ...p, x: p.x + b * S, z: p.z + b * C, sx: .04, sy: .1, sz: .14 }, [.05, .05, .05]); }
+}
+
+// 行人：走路的姿勢，衣服和膚色有變化
+export function person(G, [x, y, z], ry, rnd) {
+  const C = Math.cos(ry), S = Math.sin(ry), k = .93 + rnd() * .14, at = (a, b, h) => [x + a * C + b * S, y + h * k, z - a * S + b * C], pick = l => l[Math.floor(rnd() * l.length)], step = .14 + rnd() * .16;
+  const top = pick([[.75, .74, .7], [.1, .16, .3], [.45, .08, .07], [.12, .3, .26], [.05, .05, .06], [.68, .5, .2], [.35, .42, .5]]), low = pick([[.06, .07, .12], [.1, .1, .1], [.42, .37, .3], [.2, .25, .34]]), skin = pick([[.72, .5, .38], [.62, .42, .31], [.78, .58, .46]]), hair = pick([[.03, .025, .02], [.08, .05, .03], [.3, .29, .28]]);
+  contact(G, [x, y, z], .42, .32, ry);
+  for (const e of [-1, 1]) { G.plain.tube([at(e * step + .06, e * .09, .04), at(e * step * .55, e * .09, .45), at(0, e * .085, .88)], [.055, .06, .085], low, 6); G.plain.add(BOX, { x: at(e * step + .06, e * .09, 0)[0], y: y + .04, z: at(e * step + .06, e * .09, 0)[2], ry, sx: .25, sy: .08, sz: .1 }, [.05, .05, .05]); G.plain.tube([at(-e * step * .9, e * .23, .82), at(-e * step * .35, e * .235, 1.1), at(0, e * .19, 1.4)], [.035, .042, .055], rnd() < .5 ? top : skin, 5); }
+  G.plain.tube([at(0, 0, .82), at(0, 0, 1), at(0, 0, 1.25), at(0, 0, 1.42), at(0, 0, 1.5)], [.15, .14, .17, .16, .06], top, 8); G.plain.tube([at(0, 0, 1.46), at(.01, 0, 1.56)], [.05, .05], skin, 6);
+  const h = at(.02, 0, 1.66), q = at(-.02, 0, 1.7); G.plain.add(BALL, { x: h[0], y: h[1], z: h[2], ry, sx: .21, sy: .25, sz: .18 }, skin); G.plain.add(BALL, { x: q[0], y: q[1], z: q[2], ry, sx: .23, sy: .23, sz: .2 }, hair);
+  if (rnd() < .4) { const b = at(-.17, 0, 1.2); G.plain.add(BOX, { x: b[0], y: b[1], z: b[2], ry, sx: .15, sy: .4, sz: .28 }, pick([[.1, .1, .12], [.3, .12, .1], [.12, .22, .3]])); }
 }
 
 export function heroCar() {                                 // 示範車
@@ -143,6 +166,12 @@ export function buildLot(G, signs, lot, at, w, rnd, night) {
   const windows = (style, u0, u1, v, h0, floors, col, fh = 3.2) => {   // 正面：隨機起始格，同樣牆面的兩棟樓窗戶也不同；底部稍暗，模擬環境遮蔽
     const bays = Math.max(1, Math.round((u1 - u0) / 3.2)), a = Math.floor(rnd() * 4) / 4, b = Math.floor(rnd() * 4) / 4, lo = mul(col, .8), h1 = h0 + floors * fh;
     G['facade' + style].quad(P(u0, v, h0), P(u1, v, h0), P(u1, v, h1), P(u0, v, h1), out, [a, b, a + bays / 4, b + floors / 4], [lo, lo, col, col]);
+    const bw = (u1 - u0) / bays, x = bw / 3.2, near = Math.min(floors, 4), pale = mul(col, 1.04);           // 立體的窗台、格柵、橫帶、壁柱
+    if (style === 6) for (let i = 0; i < bays * 2; i++) box(G.plain, u0 + (i + .5) * bw / 2 - .08, u0 + (i + .5) * bw / 2 + .08, v - .3, v, h0, h1, [.8, .79, .76]);
+    if (style === 4) for (let i = 0; i <= bays; i++) box(G.wall, Math.max(u0, u0 + i * bw - .14), Math.min(u1, u0 + i * bw + .14), v - .16, v, h0, h1, pale);
+    if (style === 2) for (let i = 0; i < floors; i++) box(G.wall, u0, u1, v - .2, v, h0 + i * fh + .52, h0 + i * fh + .76, pale);
+    if (style === 1) for (let i = 0; i <= floors; i++) box(G.steel, u0, u1, v - .1, v, h0 + i * fh - .06, h0 + i * fh + .05, [.62, .65, .68]);
+    if (style === 0 || style === 5) for (let i = 0; i < near; i++) for (let j = 0; j < bays; j++) box(G.wall, u0 + j * bw + (style ? .7 : .52) * x, u0 + j * bw + (style ? 2.4 : 2.68) * x, v - .18, v, h0 + i * fh + .78, h0 + i * fh + .88, pale);
   };
   const face = [0, 1].map(i => lot.corner?.[i]);            // 面對路口的側面
   const tower = (style, u0, u1, v0, v1, h0, floors, col, glassSides) => {
@@ -173,8 +202,10 @@ export function buildLot(G, signs, lot, at, w, rnd, night) {
   const arcade = h => {                                     // 騎樓：店面往內退，前面有柱子
     const c = mul(tint, .95); for (const u of [0, w - .5]) box(G.wall, u, u + .5, 0, .55, .14, h, c); G.paving.quad(P(0, 0, .16), P(w, 0, .16), P(w, 2.6, .16), P(0, 2.6, .16), UP, [0, 0, w / 4, .65], [.82, .82, .82]);
     G.plain.quad(P(0, 0, h - .05), P(w, 0, h - .05), P(w, 2.6, h - .05), P(0, 2.6, h - .05), [0, -1, 0], undefined, [.3, .29, .27]); for (const [u, f] of [[.02, along], [w - .02, neg(along)]]) G.wall.quad(P(u, .5, .14), P(u, 2.6, .14), P(u, 2.6, h), P(u, .5, h), f, undefined, mul(c, .6));
+    G.shade.quad(P(0, 2.55, .175), P(w, 2.55, .175), P(w, .2, .175), P(0, .2, .175), UP, [.53, 0, .99, 1]);
     G.wall.quad(P(0, 2.62, .14), P(w, 2.62, .14), P(w, 2.62, h), P(0, 2.62, h), out, undefined, mul(c, .5)); shops(2.55, h - .15);
   };
+  G.shade.quad(P(0, 0, .165), P(w, 0, .165), P(w, -1.5, .165), P(0, -1.5, .165), UP, [.53, 0, .99, 1]);   // 牆腳陰影
   const cornerWall = h => [[0, neg(along)], [w, along]].forEach(([u, f], i) => {   // 轉角一樓側面：彩繪牆或櫥窗
     if (!face[i]) return; const o = u ? .04 : -.04, a = 3, b = D - .6, art = rnd() < .5, k = Math.floor(rnd() * 4), g = art ? G.poster : G.shop, uv = art ? [.502, .753 - k * .25, .998, .998 - k * .25] : [k / 4 + .002, .502, k / 4 + .248, .998];
     if (art) return g.quad(P(u + o, a, .3), P(u + o, b, .3), P(u + o, b, h), P(u + o, a, h), f, uv); for (let v = a; v + 3.6 < b; v += 3.9) g.quad(P(u + o, v, .16), P(u + o, v + 3.6, .16), P(u + o, v + 3.6, h), P(u + o, v, h), f, uv);
@@ -185,6 +216,7 @@ export function buildLot(G, signs, lot, at, w, rnd, night) {
     const h = 3.7, deep = lot.kind === 'shophouse' ? rnd() < .8 : rnd() < .35;
     if (deep) arcade(h - .5); else { box(G.wall, 0, w, 0, .1, .1, h - .1, mul(tint, .8), 3.2, false); shops(-.03, h - .6); }
     for (const [u, f] of [[0, neg(along)], [w, along]]) G.wall.quad(P(u, deep ? 2.6 : 0, 0), P(u, D, 0), P(u, D, h), P(u, deep ? 2.6 : 0, h), f, [0, 0, 1.5, .6], mul(tint, .85));
+    { const p = P(.3, -.1, 0); G.steel.add(ROD, { x: p[0], y: (h + h + lot.floors * 3.2) / 2, z: p[2], sx: .13, sz: .13, sy: lot.floors * 3.2 }, [.55, .56, .55]); }
     cornerWall(h - .75); box(G.wall, 0, w, -.12, .2, h - .55, h, mul(tint, .92)); const H = tower(lot.style, 0, w, 0, D, h, lot.floors, tint);
     if (lot.style === 3 || lot.kind === 'apartment' && rnd() < .4) { const c = mul(tint, 1.02), a = rnd() < .5 ? .4 : w * .5, b = Math.min(w - .4, a + w * (rnd() < .5 ? .45 : .9)); for (let i = 0; i < lot.floors; i++) { const y = h + i * 3.2; box(G.wall, a, b, -1.05, 0, y - .12, y + .06, c); box(rnd() < .5 ? G.wall : G.steel, a, b, -1.05, -.98, y + .06, y + 1, rnd() < .5 ? c : [.75, .77, .8]); } }
     else if (lot.style !== 1) for (let i = 0; i < lot.floors; i++) for (let k = 0; k < Math.round(w / 3.2); k++) if (rnd() < .28) { const u = k * 3.2 + 1.9, y = h + i * 3.2 + .35; box(G.plain, u, u + .8, -.42, 0, y, y + .55, [.78, .78, .75]); }
@@ -206,7 +238,7 @@ export function buildLot(G, signs, lot, at, w, rnd, night) {
     for (let u = .6; u < w; u += 1.5) if (Math.abs(u - w / 2) > w * .1) tree(G, P(u, .5, .1), 'shrub', .8 + rnd() * .3, rnd); box(G.plain, w * .2, w * .2 + 1.7, 1.7, 2.2, .5, .58, [.46, .32, .2]); box(G.plain, w * .2 + .1, w * .2 + 1.6, 1.8, 2.1, .16, .5, [.3, .3, .3]); behind();
   } else if (lot.kind === 'parking') {
     G.asphalt.quad(P(0, -.1, .15), P(w, -.1, .15), P(w, D, .15), P(0, D, .15), UP, [0, 0, w / 8, D / 8], [.86, .86, .88]);
-    for (let u = 1; u < w - 1.5; u += 2.7) { G.paint.quad(P(u - .05, 4, .16), P(u + .05, 4, .16), P(u + .05, 9, .16), P(u - .05, 9, .16), UP, undefined, [.85, .85, .82]); if (rnd() < .72) parkedCar(G, P(u + 1.35, 6.5, .16), ry + Math.PI / 2 * (rnd() < .5 ? 1 : -1), rnd); }
+    for (let u = 1; u < w - 1.5; u += 2.7) { G.paint.quad(P(u - .05, 4, .16), P(u + .05, 4, .16), P(u + .05, 9, .16), P(u - .05, 9, .16), UP, undefined, [.85, .85, .82]); if (rnd() < .72) vehicle(G, P(u + 1.35, 6.5, .16), ry + Math.PI / 2 * (rnd() < .5 ? 1 : -1), rnd); }
     for (let u = 0; u <= w; u += w / 5) { const p = P(u, .1, 0); G.steel.add(ROD, { x: p[0], y: .65, z: p[2], sx: .08, sz: .08, sy: 1.1 }, [.7, .7, .7]); } box(G.steel, 0, w * .62, .06, .12, 1.05, 1.13, [.7, .7, .7]);
     for (const u of [w * .3, w * .7]) { const p = P(u, D - .6, 0); G.steel.add(ROD, { x: p[0], y: 3, z: p[2], sx: .26, sz: .26, sy: 6 }, [.42, .44, .46]); } billboard(w * .12, w * .88, D - .9, 4.4, (w * .76) / 4); behind();
   } else {                                                  // mural：彩繪圍牆，後面有樹和舊樓
@@ -216,15 +248,17 @@ export function buildLot(G, signs, lot, at, w, rnd, night) {
 
 // ---- 路邊設施 ----
 export function lamp(G, p, toRoad, night) {                 // toRoad：指向路面的水平單位向量
+  contact(G, p, .38, .38);
   const [x, , z] = p, [a, b] = toRoad, H = 7.6, reach = 2; G.steel.add(TAPER, { x, y: H / 2, z, sx: .17, sz: .17, sy: H }, [.5, .52, .54]);
   G.steel.quad([x - b * .05, H - .05, z + a * .05], [x + b * .05, H - .05, z - a * .05], [x + a * reach + b * .05, H + .3, z + b * reach - a * .05], [x + a * reach - b * .05, H + .3, z + b * reach + a * .05], UP, undefined, [.36, .38, .4]); G.steel.add(BOX, { x: x + a * reach, y: H + .32, z: z + b * reach, ry: Math.atan2(-b, a), sx: .8, sy: .1, sz: .28 }, [.4, .42, .44]);
-  G.light.add(BOX, { x: x + a * reach, y: H + .25, z: z + b * reach, ry: Math.atan2(-b, a), sx: .62, sy: .05, sz: .2 }, night ? [1, .72, .36] : [.75, .75, .72]); if (!night) return;
-  const c = [x + a * 3, z + b * 3], r = 11; G.pool.quad([c[0] - r, .27, c[1] - r], [c[0] + r, .27, c[1] - r], [c[0] + r, .27, c[1] + r], [c[0] - r, .27, c[1] + r], UP, undefined, [.6, .28, .075]);
+  G.light.add(BOX, { x: x + a * reach, y: H + .25, z: z + b * reach, ry: Math.atan2(-b, a), sx: .62, sy: .05, sz: .2 }, night ? [3.2, 2.1, 1] : [.75, .75, .72]); if (!night) return;
+  const c = [x + a * 3, z + b * 3], r = 9; G.pool.quad([c[0] - r, .27, c[1] - r], [c[0] + r, .27, c[1] - r], [c[0] + r, .27, c[1] + r], [c[0] - r, .27, c[1] + r], UP, undefined, [.5, .22, .055]);
+  const m = [x + a * 2.6, z + b * 2.6]; G.pool.quad([m[0] - a * .8 - b * 9, .05, m[1] - b * .8 + a * 9], [m[0] + a * .8 - b * 9, .05, m[1] + b * .8 + a * 9], [m[0] + a * .8 + b * 9, .05, m[1] + b * .8 - a * 9], [m[0] - a * .8 + b * 9, .05, m[1] - b * .8 - a * 9], UP, undefined, [.22, .115, .045]);   // 路面上拉長的反光
   const g = [x + a * reach, H + .22, z + b * reach]; for (const [u, v] of [[a, b], [-b, a]]) G.pool.quad([g[0] - u * 1.1, g[1] - 1.1, g[2] - v * 1.1], [g[0] + u * 1.1, g[1] - 1.1, g[2] + v * 1.1], [g[0] + u * 1.1, g[1] + 1.1, g[2] + v * 1.1], [g[0] - u * 1.1, g[1] + 1.1, g[2] - v * 1.1], [v, 0, -u], undefined, [.85, .46, .16]);
 }
-export function pole(G, [x, , z], ry) { G.plain.add(TAPER, { x, y: 4.4, z, sx: .3, sz: .3, sy: 8.8 }, [.52, .5, .47]); for (const y of [8.1, 7.3]) G.plain.add(BOX, { x, y, z, ry, sx: .1, sy: .1, sz: 1.9 }, [.4, .37, .33]); if (Math.abs(x * 7 + z) % 3 < 1) G.plain.add(TANK, { x: x + .35, y: 6.5, z, sx: .5, sz: .5, sy: .9 }, [.6, .61, .6]); }
+export function pole(G, [x, y, z], ry) { contact(G, [x, y, z], .42, .42); G.plain.add(TAPER, { x, y: 4.4, z, sx: .3, sz: .3, sy: 8.8 }, [.52, .5, .47]); for (const y of [8.1, 7.3]) G.plain.add(BOX, { x, y, z, ry, sx: .1, sy: .1, sz: 1.9 }, [.4, .37, .33]); if (Math.abs(x * 7 + z) % 3 < 1) G.plain.add(TANK, { x: x + .35, y: 6.5, z, sx: .5, sz: .5, sy: .9 }, [.6, .61, .6]); }
 export function furniture(G, p, ry, rnd) {                  // 人行道上的小東西
-  const [x, y, z] = p, C = Math.cos(ry), S = Math.sin(ry), k = rnd(), at = (a, b, h) => [x + a * C + b * S, y + h, z - a * S + b * C];
+  const [x, y, z] = p, C = Math.cos(ry), S = Math.sin(ry), k = rnd(), at = (a, b, h) => [x + a * C + b * S, y + h, z - a * S + b * C]; if (k >= .42 && k < .66) contact(G, p, k < .55 ? .95 : 1.35, .6, ry);
   if (k < .42) { const n = 2 + Math.floor(rnd() * 4); for (let i = 0; i < n; i++) scooter(G, at(i * .85 - n * .4, 0, 0), ry + Math.PI / 2 + .25 + rnd() * .1, rnd); }
   else if (k < .55) { const [a, b, c] = at(0, 0, .7); G.plain.add(BOX, { x: a, y: b, z: c, ry, sx: 1.5, sy: 1.4, sz: .6 }, [.3, .42, .36]); }
   else if (k < .66) { const [a, b, c] = at(0, 0, .3); G.wall.add(BOX, { x: a, y: b, z: c, ry, sx: 2.2, sy: .6, sz: .8 }, [.72, .7, .66]); for (const d of [-.6, .1, .7]) tree(G, at(d, 0, .5), 'shrub', .7 + rnd() * .3, rnd); }
