@@ -49,14 +49,14 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
 </header>
 <canvas id="cv" role="img" aria-label="車道示意畫面"></canvas>
 <footer>
-  <p id="status" role="status">橘色車是示範車，代表該走的車道，不是你的位置。</p>
+  <p id="status" role="status">紅色車是示範車，代表該走的車道，不是你的位置。</p>
   <form id="find" class="search">
     <input type="search" id="from" placeholder="起點：目前位置" aria-label="起點，空白代表目前位置" autocomplete="off">
     <div class="bar"><input type="search" id="to" placeholder="目的地：地址或地標" aria-label="目的地" autocomplete="off" required><button class="go" id="plan">規劃</button></div>
   </form>
   <div id="picks" class="search"></div>
   <select id="preset" class="search" aria-label="示範路線"><option value="">或選一條示範路線（已手標車道）</option></select>
-  <div class="bar run"><button id="gps" class="go wide">開始 GPS</button><button id="voice" aria-pressed="true">語音開</button></div>
+  <div class="bar run"><button id="gps" class="go wide">開始 GPS</button><button id="voice" aria-pressed="true">語音開</button><button id="light" aria-label="光線">自動</button></div>
   <div class="bar trip"><button id="sim" class="wide">模擬行駛</button><button id="again" class="wide">重選目的地</button></div>
   <div class="bar trip slide"><input type="range" id="pos" min="0" value="0" aria-label="模擬位置"></div>
   <small class="info search">按下規劃時，地址和起點會送到 ArcGIS 與 OpenStreetMap 的公開服務查詢；導航中離開路線時，會再送出當時位置重新規劃。</small>
@@ -70,8 +70,13 @@ const $ = id => document.getElementById(id), view = v => document.body.dataset.v
 const status = (t, bad) => { if ($('status').textContent !== t) $('status').textContent = t; $('status').className = bad ? 'bad' : ''; };
 let world, trip, s = 0, mode = '', fix = null, watch, lock, last = 0, spoken = '', voice = true, here = null;
 let dest = null, known = { tags: {}, pois: [] }, job = 0, lost = '', drift = {}, arrived = false;   // 重新規劃用
-import('./scene.js').then(m => { world = m.createScene($('cv')); new ResizeObserver(() => { world.resize(); paint(); }).observe($('cv')); if (trip) world.load(trip); paint(); })
+import('./scene.js').then(m => { world = m.createScene($('cv')); new ResizeObserver(() => { world.resize(); paint(); }).observe($('cv')); if (trip) { shine(); world.load(trip); } paint(); })
   .catch(e => { console.error(e); status('3D 畫面載入失敗，請確認網路，或換一個支援 WebGL 的瀏覽器。', true); });
+
+// ---- 光線：自動（依現在時間與地點）、白天、夜晚 ----
+let light = 'auto';
+function shine() { const [lon, lat] = trip.path.lonlat(s), night = world?.light(light, { lon, lat }); $('light').textContent = { auto: night ? '自動・夜' : '自動・日', day: '白天', night: '夜晚' }[light]; }
+$('light').onclick = () => { light = { auto: 'day', day: 'night', night: 'auto' }[light]; shine(); paint(); };
 
 // ---- 搜尋與規劃 ----
 const locate = () => new Promise((ok, no) => navigator.geolocation && isSecureContext
@@ -82,7 +87,7 @@ async function busy(work) {
   try { await work(); } catch (e) { console.error(e); status(e.name === 'TimeoutError' ? '查詢逾時，請再試一次。' : e.name === 'TypeError' ? '連不上查詢服務，請確認網路。' : e.message, true); }
   $('plan').disabled = false;
 }
-function use(route) { trip = buildTrip({ ...route, ...known }, { LINE, SEG, CROSS }); $('pos').max = Math.floor(trip.length); world?.load(trip); }
+function use(route) { trip = buildTrip({ ...route, ...known }, { LINE, SEG, CROSS }); $('pos').max = Math.floor(trip.length); shine(); world?.load(trip); }
 const learn = street => { known = { tags: { ...known.tags, ...street.tags }, pois: street.pois }; };
 async function go(from, to) {
   job++; $('picks').replaceChildren(); status('規劃路線中…');
@@ -125,7 +130,7 @@ $('find').onsubmit = e => { e.preventDefault(); busy(async () => {
 }); };
 PRESETS.forEach((p, i) => $('preset').add(new Option(p.name, i)));
 $('preset').onchange = e => { const p = PRESETS[e.target.value]; e.target.value = ''; if (p) busy(() => go(p.from, p.to)); };
-$('again').onclick = () => { stop(); view('search'); $('dist').textContent = ''; $('msg').textContent = '輸入目的地，開始測試'; status('橘色車是示範車，代表該走的車道，不是你的位置。'); };
+$('again').onclick = () => { stop(); view('search'); $('dist').textContent = ''; $('msg').textContent = '輸入目的地，開始測試'; status('紅色車是示範車，代表該走的車道，不是你的位置。'); };
 
 // ---- 提示 ----
 const text = (el, t) => { if (el.textContent !== t) el.textContent = t; };

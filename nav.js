@@ -278,7 +278,12 @@ export function needReroute(st, fix, { longitude, latitude }, now) {
 
 // ---- 沿街建地與店面：同一條路每次產生的結果都一樣 ----
 export function random(seed) { let a = seed | 0; return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
-const GENERIC = ['早餐店', '小吃', '咖啡', '藥局', '便利商店', '麵包店', '髮廊', '五金行', '文具行', '水果行', '洗衣店', '診所', '麵館', '飲料店', '眼鏡行', '機車行'];
+const GENERIC = ['早餐店', '小吃', '咖啡', '藥局', '便利商店', '麵包店', '髮廊', '五金行', '文具行', '水果行', '洗衣店', '診所', '麵館', '飲料店', '眼鏡行', '機車行', '書店', '花店', '自行車行', '寵物店', '牙醫', '熱炒', '茶行', '服飾店'];
+// 建地類型：[名稱, 大路權重, 小路權重, 最小寬, 最大寬, 可用牆面]。牆面編號見 materials.js 的 FACADES
+const KINDS = [
+  ['shophouse', 34, 34, 8, 13, [0, 3, 5, 4]], ['apartment', 18, 32, 12, 18, [3, 0, 2, 4]], ['office', 20, 3, 16, 24, [1, 2, 6, 4]],
+  ['lowrise', 11, 14, 9, 15, [5, 2]], ['park', 6, 8, 14, 24, [0]], ['parking', 6, 4, 14, 20, [0]], ['mural', 5, 5, 11, 17, [5]],
+];
 export const sidewalk = q => MAJOR.includes(q.cls) ? 3.6 : 1.4;
 
 // p 點半徑 r 內有沒有碰到路線經過的路面（含人行道）
@@ -294,26 +299,41 @@ function makeLots(trip, pois) {
   const { path, length, crosses } = trip, lots = [], rnd = random(Math.round(path.lonlat(0)[0] * 1e5) ^ Math.round(path.lonlat(0)[1] * 1e5));
   const marks = pois.map(p => ({ ...p, ...path.project(p.lon, p.lat) })).filter(p => p.d < 45).sort((a, b) => a.s - b.s);
   const cells = new Map(), cell = (x, y) => Math.round(x) + ',' + Math.round(y);   // 已蓋房子的位置，折返路線不重複蓋
+  const phase = rnd() * 9, skyline = s => .5 + .32 * Math.sin(s / 170 + phase) + .18 * Math.sin(s / 61 + phase * 2);   // 高樓群與低矮區交錯
+  const pick = (list, avoid) => { const ok = list.filter(x => !avoid.includes(x)); return (ok.length ? ok : list)[Math.floor(rnd() * (ok.length || list.length))]; };
   for (const side of [1, -1]) {
+    const recent = { kind: [], style: [], tint: [], shop: [] }, remember = (k, v, n) => { recent[k] = [v, ...recent[k]].slice(0, n); return v; };
     const gaps = [...crosses.filter(c => side > 0 ? c.right : c.left), { a: length + 40, b: length + 40 }];
     let s = -40;
     for (const g of gaps) {
+      const begin = s;
       while (g.a - 1 - s >= 7) {
-        const left = g.a - 1 - s, w = left < 20 ? left : 9 + rnd() * 7, mid = s + w / 2, lot = { s0: s, s1: s + w, side }; s += w;
-        const qs = [lot.s0, mid, lot.s1].map(x => spanAt(trip, x)), q = qs[1], big = MAJOR.includes(q.cls);
+        const left = g.a - 1 - s, here = spanAt(trip, s + 6), big = MAJOR.includes(here.cls), real = marks.find(m => m.side === side && !m.used && m.s >= s && m.s < s + 12);
+        // 類型：不和前兩棟相同；有真實店家的位置一定蓋有店面的房子
+        const open = KINDS.filter(k => k[3] <= left && !recent.kind.includes(k[0]) && !(real && ['park', 'parking', 'mural'].includes(k[0]))), list = open.length ? open : [KINDS[0]];
+        let roll = rnd() * list.reduce((a, k) => a + k[big ? 1 : 2], 0); const kind = list.find(k => (roll -= k[big ? 1 : 2]) <= 0) ?? list[0];
+        let w = kind[3] + rnd() * (kind[4] - kind[3]); if (left - w < 7) w = Math.min(left, kind[4] + 7);
+        const mid = s + w / 2, lot = { s0: s, s1: s + w, side, kind: kind[0], corner: [s === begin, g.a - 1 - s - w < 7] }; s += w;   // corner：前後兩側是否面對路口
+        const qs = [lot.s0, mid, lot.s1].map(x => spanAt(trip, x));
         if (qs.some(x => x.fast)) continue;
         lot.lat = side > 0 ? Math.max(...qs.map(x => x.width + sidewalk(x))) : -Math.max(...qs.map(x => x.leftWidth + sidewalk(x)));
-        lot.depth = 10 + rnd() * 4;
+        lot.depth = 11 + rnd() * 4;
         const spot = x => path.pt(x, lot.lat + side * lot.depth / 2), c = spot(mid), gx = c[0] / 16, gy = c[1] / 16;
         if ([lot.s0 + 1, mid, lot.s1 - 1].some(x => onRoute(trip, spot(x), lot.depth / 2 - 1.5, mid))) continue;   // 不蓋在路線的其他路段上
         if ([-1, 0, 1].some(i => [-1, 0, 1].some(j => cells.get(cell(gx + i, gy + j))?.some(o => Math.hypot(o[0] - c[0], o[1] - c[1]) < 9)))) continue;
         cells.set(cell(gx, gy), [...cells.get(cell(gx, gy)) ?? [], c]);
-        lot.floors = big ? 5 + Math.floor(rnd() * 8) : 3 + Math.floor(rnd() * 3); lot.tint = rnd(); lot.shops = [];
-        const slots = Math.max(1, Math.round(w / 6)), real = marks.filter(m => m.side === side && m.s >= lot.s0 && m.s < lot.s1).slice(0, slots);
+        const h = skyline(mid);
+        lot.floors = { shophouse: 2 + Math.floor(rnd() * 3 + h * 2), apartment: 4 + Math.floor(rnd() * 4 + h * 4), office: 7 + Math.floor(rnd() * 6 + h * 9), lowrise: Math.floor(rnd() * 1.6) }[lot.kind] ?? 0;
+        if (!big && lot.kind !== 'office') lot.floors = Math.min(lot.floors, 6);
+        remember('kind', lot.kind, 2);
+        lot.style = remember('style', pick(kind[5], recent.style), 2); lot.tint = remember('tint', pick([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], recent.tint), 4); lot.seed = Math.floor(rnd() * 1e6); lot.shops = [];
+        if (['park', 'parking', 'mural'].includes(lot.kind)) { lots.push(lot); continue; }
+        const slots = lot.kind === 'office' ? 2 : Math.max(1, Math.round(w / 6)), named = marks.filter(m => m.side === side && !m.used && m.s >= lot.s0 && m.s < lot.s1);
         for (let k = 0; k < slots; k++) {
-          const m = real.find(r => !r.used && Math.floor((r.s - lot.s0) / w * slots) <= k), roll = rnd(), pick = GENERIC[Math.floor(rnd() * GENERIC.length)];
-          if (m) { m.used = true; lot.shops.push({ name: m.name, kind: m.kind, real: true }); }
-          else lot.shops.push(roll < (big ? 0.7 : 0.3) ? { name: pick, kind: pick } : null);          // null：鐵捲門或住家
+          const m = named.find(r => !r.used && Math.floor((r.s - lot.s0) / w * slots) <= k);
+          if (m) { m.used = true; lot.shops.push({ name: m.name, kind: m.kind, real: true }); continue; }
+          const name = remember('shop', pick(GENERIC, recent.shop), 8);
+          lot.shops.push(rnd() < (big ? .72 : .35) ? { name, kind: name } : null);          // null：鐵捲門或住家大門
         }
         lots.push(lot);
       }
@@ -321,4 +341,12 @@ function makeLots(trip, pois) {
     }
   }
   return lots;
+}
+
+// 太陽位置（度）：高度角 alt、方位角 az（北 0、東 90）
+export function sunAt(date, lon, lat) {
+  const d = date / 864e5 + 2440587.5 - 2451545, sin = a => Math.sin(a * RAD), cos = a => Math.cos(a * RAD), g = 357.529 + .98560028 * d, L = 280.459 + .98564736 * d + 1.915 * sin(g) + .02 * sin(2 * g);
+  const ra = Math.atan2(cos(23.439) * sin(L), cos(L)) / RAD, dec = Math.asin(sin(23.439) * sin(L)) / RAD, H = (18.697374558 + 24.06570982441908 * d) * 15 + lon - ra;
+  const alt = Math.asin(sin(lat) * sin(dec) + cos(lat) * cos(dec) * cos(H)) / RAD;
+  return { alt, az: (Math.atan2(-sin(H), Math.tan(dec * RAD) * cos(lat) - sin(lat) * cos(H)) / RAD + 360) % 360 };
 }

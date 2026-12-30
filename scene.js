@@ -1,104 +1,11 @@
-// 3D 街景：道路、建築、店面、招牌、樹與車都由程式產生，材質為 PBR（貼圖也是即時計算，沒有圖檔）
+// 3D 街景主體：天空與日夜光線、沿路線一段一段產生道路與街道、鏡頭與自動降畫質
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js';
-import { LW, ISLAND, MEDIAN, carPoint, laneLat, onRoute, random, sidewalk, spanAt } from './nav.js';
+import { LW, ISLAND, MEDIAN, carPoint, laneLat, onRoute, random, sidewalk, spanAt, sunAt } from './nav.js';
+import { canvas, makeMaterials } from './materials.js';
+import { Geo, Signs, UP, V, WHITE, buildLot, furniture, heroCar, lamp, parkedCar, pole, tree } from './props.js';
 
 const CHUNK = 60, AHEAD = 300, BEHIND = 60;
-const V = (p, h = 0) => [p[0], h, -p[1]];                  // 平面座標（東、北）→ three.js（x、上、-北）
 
-// ---- 貼圖：f(u, v) 回傳顏色、高度、粗糙度、金屬度，再由高度算出法線 ----
-function noise(seed, n) {
-  const r = random(seed), g = Float32Array.from({ length: n * n }, r), f = t => t * t * (3 - 2 * t);
-  return (u, v) => { const x = u * n, y = v * n, i = Math.floor(x), j = Math.floor(y), a = f(x - i), b = f(y - j), G = (p, q) => g[((q % n + n) % n) * n + (p % n + n) % n];
-    return (G(i, j) * (1 - a) + G(i + 1, j) * a) * (1 - b) + (G(i, j + 1) * (1 - a) + G(i + 1, j + 1) * a) * b; };
-}
-function bake(size, bump, f, extra = {}) {
-  const C = new Uint8Array(size * size * 4), N = C.slice(), R = C.slice(), H = new Float32Array(size * size);
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const i = y * size + x, { c, h, r, m = 0 } = f((x + .5) / size, (y + .5) / size);
-    H[i] = h; C.set([c[0] * 255, c[1] * 255, c[2] * 255, 255], i * 4); R.set([0, r * 255, m * 255, 255], i * 4);
-  }
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const at = (p, q) => H[((q + size) % size) * size + (p + size) % size], dx = (at(x - 1, y) - at(x + 1, y)) * bump, dy = (at(x, y - 1) - at(x, y + 1)) * bump, l = Math.hypot(dx, dy, 1);
-    N.set([(dx / l * .5 + .5) * 255, (dy / l * .5 + .5) * 255, (1 / l * .5 + .5) * 255, 255], (y * size + x) * 4);
-  }
-  const tex = (d, srgb) => { const t = new THREE.DataTexture(d, size, size); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true; return t; };
-  const orm = tex(R);
-  return new THREE.MeshStandardMaterial({ map: tex(C, true), normalMap: tex(N), roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1, vertexColors: true, ...extra });
-}
-function makeMaterials() {
-  const n1 = noise(1, 8), n2 = noise(2, 64), n3 = noise(3, 128), inBox = (u, v, a, b, c, d) => u > a && u < b && v > c && v < d;
-  const glass = (u, v) => { const k = .5 + .5 * n1(u, v); return [.30 * k, .38 * k, .46 * k]; };
-  return {
-    asphalt: bake(256, 1.6, (u, v) => { const g = n3(u, v), k = .33 + .06 * n1(u, v) + .07 * (g - .5); return { c: [k, k, k * 1.04], h: g * .7 + n2(u, v) * .3, r: .82 + .14 * g }; }),
-    paving: bake(256, 4, (u, v) => { const row = Math.floor(v * 8), x = (u * 4 + row % 2 * .5) % 1, y = v * 8 % 1, gap = x < .04 || y < .08, k = .56 + .1 * n2(u, v) + (Math.floor(u * 4 + row % 2 * .5) * 7 + row * 3) % 5 * .012; return { c: gap ? [.33, .32, .3] : [k, k * .96, k * .9], h: gap ? 0 : .8 + .2 * n3(u, v), r: gap ? .95 : .78 }; }),
-    // 一格 = 一個開間 × 一層樓：小口磚牆、鋁窗框、玻璃
-    facade: bake(256, 3, (u, v) => {
-      if (inBox(u, v, .2, .8, .3, .82)) { const pane = inBox(u, v, .23, .485, .33, .79) || inBox(u, v, .515, .77, .33, .79); return pane ? { c: glass(u, v), h: .1, r: .08, m: .85 } : { c: [.62, .63, .65], h: .55, r: .35, m: .9 }; }
-      const gap = u * 24 % 1 < .1 || v * 40 % 1 < .14, k = .8 + .12 * n2(u, v) - .12 * n1(u, v) * (1 - v); return { c: gap ? [k * .72, k * .7, k * .68] : [k, k, k], h: gap ? .8 : 1, r: gap ? .9 : .5 };
-    }),
-    shop: bake(256, 3, (u, v) => {
-      if (v < .1) return { c: [.3, .29, .28], h: 1, r: .6 };
-      const frame = v > .95 || v < .13 || [0, .33, .66, 1].some(x => Math.abs(u - x) < .018) || Math.abs(v - .74) < .012;
-      if (frame) return { c: [.5, .5, .52], h: .9, r: .3, m: .95 };
-      const shelf = v * 5 % 1 < .12 ? .5 : 1, k = (.55 + .45 * n2(u, v)) * shelf; return { c: [.62 * k, .5 * k, .34 * k], h: .2, r: .07, m: .25 };
-    }),
-    shutter: bake(128, 6, (u, v) => ({ c: [.55 + .05 * n1(u, v), .57 + .05 * n1(u, v), .58], h: Math.abs(v * 22 % 1 - .5) * 2, r: .42 + .2 * n2(u, v), m: .85 })),
-    leaf: bake(128, 6, (u, v) => { const k = .5 + .7 * n2(u, v); return { c: [.24 * k, .42 * k, .14 * k], h: n2(u, v), r: .8 }; }),
-    plain: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .7, metalness: .05 }),
-    steel: new THREE.MeshStandardMaterial({ color: 0xd5d9dc, roughness: .22, metalness: 1 }),
-    paint: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .55, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    guide: new THREE.MeshStandardMaterial({ color: 0x05603f, emissive: 0x00c07a, emissiveIntensity: .8, roughness: .6, envMapIntensity: .3, transparent: true, opacity: .8, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
-  };
-}
-
-// ---- 幾何累加器 ----
-const WHITE = [1, 1, 1];
-class Geo {
-  p = []; n = []; u = []; c = []; i = [];
-  quad(a, b, c, d, face, uv = [0, 0, 1, 1], col = WHITE) {  // face：希望面向的方向
-    const e = b.map((x, k) => x - a[k]), f = d.map((x, k) => x - a[k]);
-    let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]]; const l = Math.hypot(...n) || 1, flip = n[0] * face[0] + n[1] * face[1] + n[2] * face[2] < 0;
-    n = n.map(x => x / l * (flip ? -1 : 1)); const k = this.p.length / 3; if (flip) uv = [uv[2], uv[1], uv[0], uv[3]];                 // 反向的面把貼圖左右對調，招牌才不會反字
-    this.p.push(...a, ...b, ...c, ...d); this.n.push(...n, ...n, ...n, ...n); this.u.push(uv[0], uv[1], uv[2], uv[1], uv[2], uv[3], uv[0], uv[3]); this.c.push(...col, ...col, ...col, ...col);
-    this.i.push(...(flip ? [k, k + 2, k + 1, k, k + 3, k + 2] : [k, k + 1, k + 2, k, k + 2, k + 3]));
-  }
-  add(g, x, y, z, s, col) {                                 // 併入現成的幾何（樹冠、樹幹）
-    const k = this.p.length / 3, P = g.attributes.position.array, N = g.attributes.normal.array, U = g.attributes.uv.array;
-    for (let j = 0; j < P.length; j += 3) { this.p.push(P[j] * s[0] + x, P[j + 1] * s[1] + y, P[j + 2] * s[0] + z); this.n.push(N[j], N[j + 1], N[j + 2]); this.c.push(...col); }
-    for (const v of U) this.u.push(v * 2);
-    if (g.index) for (const v of g.index.array) this.i.push(k + v); else for (let j = 0; j < P.length / 3; j++) this.i.push(k + j);
-  }
-  mesh(mat, cast, receive = true) {
-    const g = new THREE.BufferGeometry(), set = (n, a, s) => g.setAttribute(n, new THREE.Float32BufferAttribute(a, s));
-    set('position', this.p, 3); set('normal', this.n, 3); set('uv', this.u, 2); set('color', this.c, 3); g.setIndex(this.i);
-    const m = new THREE.Mesh(g, mat); m.castShadow = cast; m.receiveShadow = receive; return m;
-  }
-}
-const UP = [0, 1, 0], CROWN = new THREE.IcosahedronGeometry(1, 1), TRUNK = new THREE.CylinderGeometry(.5, .7, 1, 6), TANK = new THREE.CylinderGeometry(.5, .5, 1, 12);
-
-// ---- 招牌：一段街一張貼圖，前半直式（面向來車）、後半橫式（店面上方）----
-const KIND = [[/restaurant|food|小吃|早餐|麵館/, '#b3261e'], [/cafe|coffee|bakery|咖啡|麵包/, '#6b3f1d'], [/pharmacy|clinic|doctor|dentist|hospital|藥局|診所/, '#0b7a4b'], [/convenience|supermarket|便利/, '#0a6b8f'], [/bank|office|estate/, '#1f3b73'], [/clothes|beauty|hairdresser|髮廊|jewel/, '#8a2465'], [/fruit|水果|beverages|tea|飲料/, '#c25a00'], [/car|motorcycle|hardware|機車|五金/, '#3a3f47']];
-const signColor = k => KIND.find(([r]) => r.test(k))?.[1] ?? ['#7a5c00', '#234f1e', '#4b2a7b', '#8c1d3f'][k.length % 4];
-class Signs {
-  constructor() { this.cv = document.createElement('canvas'); this.cv.width = this.cv.height = 1024; this.x = this.cv.getContext('2d'); this.k = 0; this.geo = new Geo(); }
-  draw(name, color) {                                       // 回傳 [直式 uv, 橫式 uv]，滿了回傳 null
-    if (this.k >= 16) return null;
-    const { x } = this, k = this.k++, vx = k % 8 * 128, vy = Math.floor(k / 8) * 320, hx = k % 4 * 256, hy = 640 + Math.floor(k / 4) * 96, chars = [...name.replace(/[（(].*/, '').trim()];
-    for (const [a, b, w, h] of [[vx, vy, 128, 320], [hx, hy, 256, 96]]) { x.fillStyle = color; x.fillRect(a, b, w, h); x.strokeStyle = '#fff'; x.lineWidth = 5; x.strokeRect(a + 6, b + 6, w - 12, h - 12); }
-    x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
-    if (/^[\x20-\x7e]+$/.test(name)) { x.save(); x.translate(vx + 64, vy + 160); x.rotate(Math.PI / 2); x.font = '700 60px system-ui,sans-serif'; x.fillText(name, 0, 4, 290); x.restore(); }
-    else { const t = chars.slice(0, 6), size = Math.min(92, 290 / t.length); x.font = `700 ${size * .92}px system-ui,"Noto Sans TC",sans-serif`; t.forEach((c, i) => x.fillText(c, vx + 64, vy + 160 + (i - (t.length - 1) / 2) * size)); }
-    x.font = '700 56px system-ui,"Noto Sans TC",sans-serif'; x.fillText(chars.join('').slice(0, 14), hx + 128, hy + 50, 226);
-    const uv = (a, b, w, h) => [a / 1024, 1 - (b + h) / 1024, (a + w) / 1024, 1 - b / 1024]; return [uv(vx, vy, 128, 320), uv(hx, hy, 256, 96)];
-  }
-  mesh() {
-    const map = new THREE.CanvasTexture(this.cv); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
-    return this.geo.mesh(new THREE.MeshStandardMaterial({ map, emissiveMap: map, emissive: 0xffffff, emissiveIntensity: .35, roughness: .35, metalness: .1 }), true, false);
-  }
-}
-
-// ---- 一段街 ----
-const TINTS = [[1, .93, .80], [.86, .60, .46], [.68, .78, .86], [1, .80, .70], [.70, .50, .42], [1, 1, .97], [.92, .78, .56], [.66, .78, .66], [.62, .62, .66], [.95, .88, .92]];
 // 路線折返、和自己並排時切開：0 = 沒有並排，1 = 這段先走，2 = 這段後走
 function twinRuns(trip, q, a, b) {
   const { path, length } = trip, out = [];
@@ -109,17 +16,22 @@ function twinRuns(trip, q, a, b) {
   }
   return out;
 }
-function buildChunk(trip, mats, index) {
-  const { path, crosses, spans, length } = trip, s0 = index * CHUNK, s1 = s0 + CHUNK, rnd = random(index * 7919 + 17);
-  const G = Object.fromEntries(Object.keys(mats).map(k => [k, new Geo()])), signs = new Signs();
+
+// 產生器：每完成一小部分就 yield，讓呼叫端把工作分散到多個畫面
+function* buildChunk(trip, mats, index, night) {
+  const { path, crosses, spans, length } = trip, s0 = index * CHUNK, s1 = s0 + CHUNK, rnd = random(index * 7919 + 17 + Math.round(length));
+  const G = Object.fromEntries(Object.keys(mats).map(k => [k, new Geo()])), signs = new Signs(), wires = [];
+  const own = s => s >= s0 && s < s1, W = [.86, .86, .83], Y = [.85, .58, .08], KERB = [.7, .69, .66], ry = s => { const d = path.dir(s); return Math.atan2(d[1], d[0]); };
   const strip = (geo, a, b, l, r, h, col, tile = 4) => {    // 沿路的一條帶狀面；l、r 是橫向位置
     a = Math.max(a, s0); b = Math.min(b, s1); if (b - a < .05) return;
     const k = Math.max(1, Math.ceil((b - a) / 5));
     for (let i = 0; i < k; i++) { const x = a + (b - a) * i / k, y = a + (b - a) * (i + 1) / k; geo.quad(V(path.pt(x, l), h), V(path.pt(x, r), h), V(path.pt(y, r), h), V(path.pt(y, l), h), UP, [l / tile, x / tile, r / tile, y / tile], col); }
   };
-  const wall = (geo, a, b, lat, h0, h1, col) => { a = Math.max(a, s0); b = Math.min(b, s1); if (b <= a) return; const k = Math.ceil((b - a) / 8); for (let i = 0; i < k; i++) { const x = a + (b - a) * i / k, y = a + (b - a) * (i + 1) / k, p = path.pt(x, lat), c = path.pt(x, 0); geo.quad(V(p, h0), V(path.pt(y, lat), h0), V(path.pt(y, lat), h1), V(p, h1), [c[0] - p[0], 0, p[1] - c[1]], [0, 0, 1, 1], col); } };
-  const tree = (s, lat, size) => { const [x, , z] = V(path.pt(s, lat)); G.plain.add(TRUNK, x, 1.3 * size, z, [.28, 2.6 * size], [.32, .24, .17]); const k = .85 + rnd() * .3; G.leaf.add(CROWN, x, 3.7 * size, z, [1.5 * size, 1.35 * size], [k, k, k]); G.leaf.add(CROWN, x + .7 * size, 4.5 * size, z + .4, [1.05 * size, .95 * size], [k * 1.1, k * 1.1, k]); };
-  const own = s => s >= s0 && s < s1, W = [.93, .93, .9], Y = [.95, .68, .08], KERB = [.62, .61, .58], GRASS = [2, 2.2, 1.5];
+  const kerb = (a, b, lat, h, col = KERB) => { a = Math.max(a, s0); b = Math.min(b, s1); if (b <= a) return; const k = Math.ceil((b - a) / 8), g = G.plain; for (let i = 0; i < k; i++) { const x = a + (b - a) * i / k, y = a + (b - a) * (i + 1) / k, p = path.pt(x, lat), c = path.pt(x, lat > 0 ? lat - 1 : lat + 1); g.quad(V(p, 0), V(path.pt(y, lat), 0), V(path.pt(y, lat), h), V(p, h), [c[0] - p[0], 0, p[1] - c[1]], undefined, col); } };
+  const spot = (geo, s, lat, w, l, uv, h = .006, col = WHITE) => geo.quad(V(path.pt(s, lat - w / 2), h), V(path.pt(s, lat + w / 2), h), V(path.pt(s + l, lat + w / 2), h), V(path.pt(s + l, lat - w / 2), h), UP, uv, col);
+  const side = (s, lat) => { const c = path.pt(s, lat), d = path.pt(s, lat > 0 ? lat - 1 : lat + 1); return [d[0] - c[0], c[1] - d[1]]; };   // 指向路面
+  const clear = s => !crosses.some(c => s > c.a - 5 && s < c.b + 5);
+  const species = s => ['round', 'palm', 'round', 'bloom'][Math.floor(random(Math.floor(s / 150) * 31 + Math.round(length))() * 4)];   // 每 150 公尺換一種行道樹
 
   // 道路：路口之間的路段
   const blocks = []; let from = -80;
@@ -128,98 +40,96 @@ function buildChunk(trip, mats, index) {
     if (bb < s0 || ba > s1) continue;
     for (const q of spans) {
       const a0 = Math.max(ba, q === spans[0] ? -80 : q.s), b0 = Math.min(bb, q === spans.at(-1) ? length + 80 : q.end); if (b0 <= a0 || b0 < s0 || a0 > s1) continue;
-      const L = q.leftWidth, sw = sidewalk(q), w = q.width;
+      const L = q.leftWidth, sw = sidewalk(q), w = q.width, wide = sw > 3, tone = .9 + random(Math.round(q.s) + 3)() * .16, road = [tone, tone, tone * 1.01];
       for (const [a, b, twin] of twinRuns(trip, q, a0, b0)) {
-      if (b < s0 || a > s1) continue;
-      strip(G.asphalt, a, b, twin === 2 ? 0 : -L, w, 0);
-      const stop = next.major && Math.abs(b - bb) < .1, left = twin === 2 ? 'none' : q.opp;
-      if (left === 'median') { strip(G.leaf, a, b, -MEDIAN + .2, -.2, .22, GRASS, 2); wall(G.plain, a, b, -.2, 0, .22, KERB); for (let s = Math.ceil(a / 13) * 13; s < b - 6; s += 13) if (own(s) && !q.fast) tree(s, -MEDIAN / 2, .95); }
-      if (q.island) { const x = q.island * LW; strip(G.leaf, a, b, x + .3, x + ISLAND - .3, .2, GRASS, 2); wall(G.plain, a, b, x + .3, 0, .2, KERB); for (let s = Math.ceil(a / 16) * 16; s < b - 6; s += 16) if (own(s)) tree(s, x + ISLAND / 2, .8); }
-      for (const side of [1, -1]) {
-        if (side < 0 && twin) continue;
-        const e = side > 0 ? w : -L;
-        if (q.fast) { wall(G.plain, a, b, e + side * .4, 0, .9, [.72, .73, .74]); strip(G.leaf, a, b, Math.min(e + side * .4, e + side * 30), Math.max(e + side * .4, e + side * 30), -.02, GRASS, 6); continue; }
-        strip(G.paving, a, b, Math.min(e, e + side * sw), Math.max(e, e + side * sw), .14, WHITE, 2); wall(G.plain, a, b, e, 0, .14, KERB);
-        if (sw > 3) for (let s = Math.ceil(a / 17) * 17 + 5; s < b - 8; s += 17) if (own(s)) tree(s, e + side * .9, .85);
-      }
-      // 標線：車道虛線（停止線前 25 公尺改實線）、中央線、邊線
-      const dash = lat => { const solid = stop ? b - 25 : b; for (let s = Math.ceil(a / 10) * 10; s < solid; s += 10) strip(G.paint, s, Math.min(s + 4, solid), lat - .06, lat + .06, .01, W); if (stop) strip(G.paint, Math.max(a, solid), b - .5, lat - .06, lat + .06, .01, W); };
-      for (let i = 1; i < q.n; i++) if (i !== q.island) dash(laneLat(q, i) + LW / 2);
-      if (left !== 'none') for (let i = 1; i < q.n; i++) for (let s = Math.ceil(a / 10) * 10; s < b; s += 10) strip(G.paint, s, Math.min(s + 4, b), -L + i * LW - .06, -L + i * LW + .06, .01, W);
-      if (left === 'line') for (const x of [-.17, .05]) strip(G.paint, a, b, x, x + .12, .01, Y); else strip(G.paint, a, b, .15, .27, .01, left === 'median' ? Y : W);
-      strip(G.paint, a, b, w - .27, w - .15, .01, W);
-      if (stop) {
-        strip(G.paint, bb - .5, bb, .3, w - .3, .01, W);
-        for (let x = (twin === 2 ? 0 : -L) + .5; x < w - .5; x += 1) if (!(left === 'median' && x > -MEDIAN - .3 && x < 0)) strip(G.paint, bb + 1.2, bb + 4, x, x + .5, .01, W);
-      }
-      // 路面箭頭：只畫有資料的
-      if (q.arrows) for (const s of [b - 14, b - 48]) if (s > a + 6 && own(s)) q.arrows.forEach((g, i) => arrow(G.paint, path, s, laneLat(q, i + 1), g, W));
+        if (b < s0 || a > s1) continue;
+        const stop = next.major && Math.abs(b - bb) < .1, left = twin === 2 ? 'none' : q.opp, X = twin === 2 ? 0 : -L;
+        if (X < 0) strip(G.asphalt, a, b, X, 0, 0, road, 8); if (q.island) strip(G.asphalt, a, b, q.island * LW, q.island * LW + ISLAND, 0, road, 8);
+        const worn = [[0, 1.03], [.5, .93], [.85, .86], [1.2, .95], [1.6, 1], [2, .95], [2.35, .86], [2.7, .93], [LW, 1.03]];   // 車道內兩條車輪壓過的暗痕
+        for (let i = 1; i <= q.n; i++) for (let j = 0; j < worn.length - 1; j++) { const x = laneLat(q, i) - LW / 2, m = road.map(v => v * worn[j][1]), n = road.map(v => v * worn[j + 1][1]); strip(G.asphalt, a, b, x + worn[j][0], x + worn[j + 1][0], 0, [m, n, n, m], 8); }
+        if (left === 'median') {
+          strip(G.grass, a, b, -MEDIAN + .25, -.25, .2, [1.05, 1.05, .95], 3); kerb(a, b, -.25, .2); for (const x of [-MEDIAN, -.25]) strip(G.plain, a, b, x, x + .25, .2, KERB);
+          for (let s = Math.ceil(a / 9) * 9; s < b - 6; s += 9) if (own(s) && !q.fast) { if (s / 9 % 2) tree(G, V(path.pt(s, -MEDIAN / 2), .18), 'shrub', .8 + rnd() * .35, rnd); else tree(G, V(path.pt(s, -MEDIAN / 2), .18), species(s + 75), .95 + rnd() * .25, rnd); }
+        }
+        if (q.island) { const x = q.island * LW; strip(G.grass, a, b, x + .5, x + ISLAND - .5, .2, WHITE, 3); for (const k of [x + .25, x + ISLAND - .5]) strip(G.plain, a, b, k, k + .25, .2, KERB); kerb(a, b, x + .25, .2); for (let s = Math.ceil(a / 12) * 12; s < b - 6; s += 12) if (own(s)) tree(G, V(path.pt(s, x + ISLAND / 2), .18), 'palm', .95 + rnd() * .2, rnd); }
+        for (const d of [1, -1]) {
+          if (d < 0 && twin) continue;
+          const e = d > 0 ? w : -L, at = x => e + d * x;
+          if (q.fast) { kerb(a, b, at(.35), .85, [.74, .74, .72]); strip(G.plain, a, b, Math.min(at(.35), at(.7)), Math.max(at(.35), at(.7)), .85, [.74, .74, .72]); strip(G.grass, a, b, Math.min(at(.7), at(34)), Math.max(at(.7), at(34)), .02, WHITE, 6); for (let s = Math.ceil(a / 11) * 11; s < b; s += 11) if (own(s) && rnd() < .6) tree(G, V(path.pt(s, at(6 + rnd() * 16))), rnd() < .7 ? 'round' : 'bloom', 1.2 + rnd() * .8, rnd); if (d > 0) for (let s = Math.ceil(a / 36) * 36; s < b; s += 36) if (own(s)) lamp(G, V(path.pt(s, at(.5))), side(s, at(.5)), night); continue; }
+          strip(G.paving, a, b, Math.min(at(.18), at(sw)), Math.max(at(.18), at(sw)), .15, WHITE, 4); strip(G.plain, a, b, Math.min(e, at(.18)), Math.max(e, at(.18)), .15, KERB); kerb(a, b, e, .15);
+          if (wide) for (let s = Math.ceil(a / 15) * 15 + 6; s < b - 7; s += 15) if (own(s) && rnd() < .85) { const p = V(path.pt(s, at(.95)), .15); tree(G, p, species(s), .8 + rnd() * .3, rnd); spot(G.grass, s - .55, at(.95), 1.1, 1.1, [0, 0, .3, .3], .158, [.7, .62, .5]); }
+          // 路燈（大路）或電線桿（小路）
+          if (wide) { for (let s = Math.ceil(a / 26) * 26 + (d > 0 ? 0 : 13); s < b; s += 26) if (own(s) && clear(s)) lamp(G, V(path.pt(s, at(.5)), .15), side(s, at(.5)), night); }
+          else if (d < 0 || q.opp === 'none') { const poles = x => V(path.pt(x, at(.5))); for (let s = Math.ceil(a / 32) * 32; s < b; s += 32) if (own(s)) { pole(G, poles(s), ry(s)); if (night) lamp(G, poles(s), side(s, at(.5)), night); const A = poles(s), B = poles(s + 32); if (s + 32 < length) for (const [h, o] of [[8.15, -.8], [8.15, .8], [7.35, -.5], [7.35, .6], [6.4, 0]]) { const r = side(s, at(.5)); for (let i = 0; i < 6; i++) for (const t of [i / 6, (i + 1) / 6]) wires.push(A[0] + (B[0] - A[0]) * t + r[0] * o, h - 2.6 * t * (1 - t), A[2] + (B[2] - A[2]) * t + r[1] * o); } } }
+          for (let s = Math.ceil(a / 11) * 11 + 2; s < b - 5; s += 11) if (own(s) && clear(s) && rnd() < (wide ? .75 : .4)) furniture(G, V(path.pt(s, at(wide ? 1.05 : .75)), .15), ry(s), rnd);
+          if (d < 0 && q.opp === 'line' && !wide) for (let s = Math.ceil(a / 7) * 7; s < b - 8; s += 7) if (own(s) && clear(s) && rnd() < .4) parkedCar(G, V(path.pt(s, -L + 1.05)), ry(s) + Math.PI, rnd);
+        }
+        // 標線：車道虛線（停止線前 25 公尺改實線）、中央線、邊線
+        const dash = lat => { const solid = stop ? b - 25 : b; for (let s = Math.ceil(a / 10) * 10; s < solid; s += 10) strip(G.paint, s, Math.min(s + 4, solid), lat - .06, lat + .06, .01, W); if (stop) strip(G.paint, Math.max(a, solid), b - .5, lat - .06, lat + .06, .01, W); };
+        for (let i = 1; i < q.n; i++) if (i !== q.island) dash(laneLat(q, i) + LW / 2);
+        if (left !== 'none') for (let i = 1; i < q.n; i++) for (let s = Math.ceil(a / 10) * 10; s < b; s += 10) strip(G.paint, s, Math.min(s + 4, b), -L + i * LW - .06, -L + i * LW + .06, .01, W);
+        if (left === 'line') for (const x of [-.17, .05]) strip(G.paint, a, b, x, x + .12, .01, Y); else strip(G.paint, a, b, .15, .27, .01, left === 'median' ? Y : W);
+        strip(G.paint, a, b, w - .27, w - .15, .01, W);
+        // 路面痕跡：補丁、人孔蓋、裂縫、水窪
+        for (let s = Math.ceil(a / 8) * 8 + 3; s < b - 6; s += 8) if (own(s) && rnd() < .5) { const i = 1 + Math.floor(rnd() * q.n), c = laneLat(q, i), r = rnd(); if (r < .3) spot(G.decal, s, c + rnd() - .5, .8, .8, [.505, .505, .995, .995], .008); else if (r < .62) spot(G.decal, s, c, 1 + rnd() * 1.6, 2 + rnd() * 4, [.01, .51, .49, .99], .006); else spot(G.decal, s, c + rnd() * 1.6 - .8, 2.2, 5, [.01, .01, .49, .49], .006); }
+        if (own(a + 14) || rnd() < .3) { const s = Math.max(a + 6, s0 + rnd() * 40); if (s < b - 8 && own(s)) { const c = path.pt(s, w - .75), d = path.dir(s), at = k => { const r = 1 + .28 * Math.sin(k * 3 + s) + .15 * Math.sin(k * 5); return V([c[0] + d[0] * Math.cos(k) * 2.6 * r + d[1] * Math.sin(k) * .5 * r, c[1] + d[1] * Math.cos(k) * 2.6 * r - d[0] * Math.sin(k) * .5 * r], .012); }; for (let i = 0; i < 14; i++) G.puddle.quad(V(c, .012), at(i / 14 * 6.283), at((i + 1) / 14 * 6.283), V(c, .012), UP); } }
+        if (stop) {
+          strip(G.paint, bb - .5, bb, .3, w - .3, .01, W);
+          for (let x = X + .5; x < w - .5; x += 1) if (!(left === 'median' && x > -MEDIAN - .3 && x < 0)) strip(G.paint, bb + 1.2, bb + 4, x, x + .5, .01, W);
+        }
+        if (q.arrows) for (const s of [b - 14, b - 48]) if (s > a + 6 && own(s)) q.arrows.forEach((g, i) => arrow(G.paint, path, s, laneLat(q, i + 1), g, W));   // 路面箭頭：只畫有資料的
       }
     }
   }
+  yield;
   // 路口鋪面、橫向道路與它旁邊的房子
+  const KIND = ['shophouse', 'apartment', 'office', 'lowrise'];
   for (const c of crosses) {
     if (c.b < s0 || c.a > s1) continue;
     const q = spanAt(trip, c.a - 1), q2 = spanAt(trip, c.b + 1), L = Math.max(q.leftWidth, q2.leftWidth), R = Math.max(q.width, q2.width), sw = sidewalk(q);
-    strip(G.asphalt, c.a, c.b, c.left ? -L - sw : -L, c.right ? R + sw : R, -.005);
-    if (!c.left && !q.fast) strip(G.paving, c.a, c.b, -L - sw, -L, .14, WHITE, 2);
-    if (!c.right && !q.fast) strip(G.paving, c.a, c.b, R, R + sw, .14, WHITE, 2);
+    strip(G.asphalt, c.a, c.b, c.left ? -L - sw : -L, c.right ? R + sw : R, -.005, WHITE, 8);
+    if (!c.left && !q.fast) { strip(G.paving, c.a, c.b, -L - sw, -L, .15, WHITE, 4); kerb(c.a, c.b, -L, .15); }
+    if (!c.right && !q.fast) { strip(G.paving, c.a, c.b, R, R + sw, .15, WHITE, 4); kerb(c.a, c.b, R, .15); }
     for (const arm of c.arms) {
       if (!own(Math.max(c.a, Math.min(c.b - .01, arm.s)))) continue;
       const t = arm.heading * Math.PI / 180, d = [Math.sin(t), Math.cos(t)], o = path.at(arm.s), at = (u, v) => [o[0] + d[0] * u + d[1] * v, o[1] + d[1] * u - d[0] * v], h = arm.half;
-      G.asphalt.quad(V(at(0, -h), -.03), V(at(0, h), -.03), V(at(110, h), -.03), V(at(110, -h), -.03), UP, [0, 0, h / 2, 27]);
-      if (h >= 8) for (let u = 26; u < 110; u += 10) G.paint.quad(V(at(u, -.07)), V(at(u, .07)), V(at(u + 4, .07)), V(at(u + 4, -.07)), UP, undefined, W);
+      G.asphalt.quad(V(at(0, -h), -.03), V(at(0, h), -.03), V(at(130, h), -.03), V(at(130, -h), -.03), UP, [0, 0, h / 4, 16]);
+      if (h >= 8) for (let u = 26; u < 125; u += 10) G.paint.quad(V(at(u, -.07)), V(at(u, .07)), V(at(u + 4, .07)), V(at(u + 4, -.07)), UP, undefined, W);
       if (!c.major || q.fast) continue;
-      for (const side of [1, -1]) for (let u = Math.max(L, R) + 17; u < 95; u += 13) if (!onRoute(trip, at(u + 6.2, side * (h + 7)), 6, c.a)) house(G, null, { at: (x, y) => at(u + x, side * (h + 1.5 + y)), w: 12.4, depth: 11, floors: 4 + Math.floor(rnd() * 5), tint: rnd(), shops: [null, null] });
+      for (const e of [1, -1]) { let last = -1; for (let u = Math.max(L, R) + 18; u < 112;) { const w = 10 + rnd() * 8; if (!onRoute(trip, at(u + w / 2, e * (h + 8)), 6, c.a)) { let k = Math.floor(rnd() * 4); if (k === last) k = (k + 1) % 4; last = k; buildLot(G, null, { kind: KIND[k], style: Math.floor(rnd() * 7), tint: Math.floor(rnd() * 12), floors: [3, 6, 11, 0][k] + Math.floor(rnd() * 5), depth: 12, seed: Math.floor(rnd() * 99), shops: [rnd() < .5 ? { name: '', kind: 'x' } : null, null], corner: [true, false] }, (x, y) => at(u + x, e * (h + 2 + y)), w - .3, rnd, night); } u += w; } }
     }
+    yield;
     if (c.name && own(c.a)) {                               // 路名牌
-      const uv = signs.draw(c.name, '#0b6b4f'); if (!uv) continue;
-      const p = path.pt(c.a, R + 1), f = path.dir(c.a), r = [f[1], -f[0]], at = x => [p[0] + r[0] * x, p[1] + r[1] * x];
-      G.plain.add(TRUNK, ...V(p, 2.7), [.14, 5.4], [.55, .57, .6]); signs.geo.quad(V(at(-3.6), 4.1), V(at(0), 4.1), V(at(0), 5.4), V(at(-3.6), 5.4), [-f[0], 0, f[1]], uv[1]);
+      const uv = signs.draw(c.name, '', '#0b6b4f'); if (!uv) continue;
+      const p = path.pt(c.a, R + .9), f = path.dir(c.a), r = [f[1], -f[0]], at = x => [p[0] + r[0] * x, p[1] + r[1] * x], z = V(p);
+      G.steel.add(new THREE.CylinderGeometry(.5, .5, 1, 8), { x: z[0], y: 3.2, z: z[2], sx: .16, sz: .16, sy: 6.4 }, [.55, .57, .6]); signs.geo.quad(V(at(-4.2), 5), V(at(0), 5), V(at(0), 6.5), V(at(-4.2), 6.5), [-f[0], 0, f[1]], uv[1]);
     }
   }
-  for (const o of trip.islands) if (own((o.a + o.b) / 2)) {     // 圓環中央島
-    const at = (r, k) => [o.c[0] + r * Math.cos(k), o.c[1] + r * Math.sin(k)], N = 32;
-    for (let i = 0; i < N; i++) { const a = i / N * 2 * Math.PI, b = (i + 1) / N * 2 * Math.PI, m = at(1, (a + b) / 2); G.leaf.quad(V(o.c, .25), V(at(o.r, a), .25), V(at(o.r, b), .25), V(o.c, .25), UP, [0, 0, o.r / 2, 1], GRASS); G.plain.quad(V(at(o.r, a)), V(at(o.r, b)), V(at(o.r, b), .25), V(at(o.r, a), .25), [m[0] - o.c[0], 0, o.c[1] - m[1]], undefined, KERB); }
-    for (let i = 0; i < o.r; i++) { const [x, , z] = V(at(o.r * Math.sqrt(rnd()) * .85, rnd() * 6.283)), k = 1 + rnd() * .5; G.plain.add(TRUNK, x, 1.3 * k, z, [.3, 2.6 * k], [.32, .24, .17]); G.leaf.add(CROWN, x, 4 * k, z, [2 * k, 1.8 * k], [.9, .9, .9]); }
+  for (const o of trip.islands) if (own((o.a + o.b) / 2)) { // 圓環中央島
+    const at = (r, k) => [o.c[0] + r * Math.cos(k), o.c[1] + r * Math.sin(k)], N = 40;
+    for (let i = 0; i < N; i++) { const a = i / N * 2 * Math.PI, b = (i + 1) / N * 2 * Math.PI, m = at(1, (a + b) / 2); G.grass.quad(V(o.c, .25), V(at(o.r, a), .25), V(at(o.r, b), .25), V(o.c, .25), UP, [0, 0, o.r / 3, 1], WHITE); G.plain.quad(V(at(o.r, a)), V(at(o.r, b)), V(at(o.r, b), .25), V(at(o.r, a), .25), [m[0] - o.c[0], 0, o.c[1] - m[1]], undefined, KERB); }
+    for (let i = 0; i < o.r * 1.3; i++) tree(G, V(at(o.r * Math.sqrt(rnd()) * .86, rnd() * 6.283), .22), ['round', 'palm', 'bloom', 'shrub', 'shrub'][Math.floor(rnd() * 5)], 1.1 + rnd() * .6, rnd);
+    // 圓環外圍：避開各個路口，補上人行道、樹、路燈和房子
+    const q = spanAt(trip, (o.a + o.b) / 2), R0 = o.r + 3 + Math.max(q.width, 9) + 2.5, arms = crosses.filter(c => c.b > o.a - 20 && c.a < o.b + 20).flatMap(c => c.arms).map(m => ({ o: path.at(m.s), t: m.heading * Math.PI / 180, half: m.half }));
+    const free = (p, gap) => !arms.some(m => { const x = p[0] - m.o[0], y = p[1] - m.o[1], u = x * Math.sin(m.t) + y * Math.cos(m.t), v = Math.abs(x * Math.cos(m.t) - y * Math.sin(m.t)); return u > 0 && v < m.half + gap; }) && !onRoute(trip, p, gap - 3, (o.a + o.b) / 2);
+    const step = 6 / R0; for (let k = 0; k < 6.283 - step / 2; k += step) { if (!free(at(R0 + 3, k + step / 2), 5)) continue; const a = at(R0, k), b = at(R0, k + step), c = at(R0 + 6, k + step), d = at(R0 + 6, k); G.paving.quad(V(a, .15), V(b, .15), V(c, .15), V(d, .15), UP, [0, 0, 1.5, 1.5]); G.plain.quad(V(a), V(b), V(b, .15), V(a, .15), [o.c[0] - a[0], 0, a[1] - o.c[1]], undefined, KERB); const i = Math.round(k / step); if (i % 2) tree(G, V(at(R0 + 1.3, k), .15), i % 4 === 1 ? 'palm' : 'round', .95 + rnd() * .3, rnd); else if (i % 4 === 0) { const p = V(at(R0 + .6, k), .15), l = Math.hypot(o.c[0] - at(R0, k)[0], o.c[1] - at(R0, k)[1]); lamp(G, p, [(o.c[0] - at(R0, k)[0]) / l, -(o.c[1] - at(R0, k)[1]) / l], night); } }
+    const turn = 15 / (R0 + 6); let last = 0; for (let k = 0; k < 6.283 - turn / 2; k += turn) { const m = at(R0 + 13, k + turn / 2); if (!free(m, 11)) continue; const a = at(R0 + 6.2, k), b = at(R0 + 6.2, k + turn), w = Math.hypot(b[0] - a[0], b[1] - a[1]) - .3, t = [(b[0] - a[0]) / w, (b[1] - a[1]) / w], n = at(1, k + turn / 2).map((v, j) => v - o.c[j]); last = (last + 1 + Math.floor(rnd() * 3)) % 4; buildLot(G, null, { kind: KIND[last], style: Math.floor(rnd() * 7), tint: Math.floor(rnd() * 12), floors: [4, 7, 12, 1][last] + Math.floor(rnd() * 5), depth: 13, seed: 1, shops: [{ name: '', kind: 'x' }, null], corner: [true, true] }, (x, y) => [a[0] + t[0] * x + n[0] * y, a[1] + t[1] * x + n[1] * y], w, rnd, night); }
   }
   for (const lot of trip.lots) if (own(Math.max(-40, lot.s0) + .01)) {
-    const a = path.pt(lot.s0 + .15, lot.lat), b = path.pt(lot.s1 - .15, lot.lat), w = Math.hypot(b[0] - a[0], b[1] - a[1]), t = [(b[0] - a[0]) / w, (b[1] - a[1]) / w], r = [t[1] * lot.side, -t[0] * lot.side];
-    house(G, signs, { ...lot, w, at: (x, y) => [a[0] + t[0] * x + r[0] * y, a[1] + t[1] * x + r[1] * y] });
+    const a = path.pt(lot.s0 + .06, lot.lat), b = path.pt(lot.s1 - .06, lot.lat), w = Math.hypot(b[0] - a[0], b[1] - a[1]), t = [(b[0] - a[0]) / w, (b[1] - a[1]) / w], r = [t[1] * lot.side, -t[0] * lot.side];
+    buildLot(G, signs, lot, (x, y) => [a[0] + t[0] * x + r[0] * y, a[1] + t[1] * x + r[1] * y], w, random(lot.seed), night); yield;
   }
   // 示範路線
-  for (let s = Math.max(s0, 0); s < Math.min(s1, length); s += 2) {
-    const e = Math.min(s + 2, length), p = carPoint(trip, s), q = carPoint(trip, e), side = x => { const a = carPoint(trip, x - .7), b = carPoint(trip, x + .7), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[1] - a[1]) / l * 1.15, -(b[0] - a[0]) / l * 1.15]; }, u = side(s), v = side(e);
-    G.guide.quad(V([p[0] - u[0], p[1] - u[1]], .03), V([p[0] + u[0], p[1] + u[1]], .03), V([q[0] + v[0], q[1] + v[1]], .03), V([q[0] - v[0], q[1] - v[1]], .03), UP);
-  }
-  const group = new THREE.Group();
-  for (const [k, g] of Object.entries(G)) if (g.i.length && k !== 'guide') group.add(g.mesh(mats[k], !['asphalt', 'paving', 'paint', 'guide', 'steel'].includes(k)));
-  if (G.guide.i.length) group.add(group.guide = G.guide.mesh(mats.guide, false));
-  if (signs.geo.i.length) group.add(signs.mesh());
-  return group;
-}
+  const edge = x => { const a = carPoint(trip, x - .7), b = carPoint(trip, x + .7), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, p = carPoint(trip, x), n = [(b[1] - a[1]) / l * 1.15, -(b[0] - a[0]) / l * 1.15]; return [[p[0] - n[0], p[1] - n[1]], [p[0] + n[0], p[1] + n[1]]]; };
+  for (let s = Math.max(s0, 0); s < Math.min(s1, length); s += 2) { const e = Math.min(s + 2, length), [a, b] = edge(s), [d, c] = edge(e); G.guide.quad(V(a, .035), V(b, .035), V(c, .035), V(d, .035), UP, [0, s / 8, 1, e / 8]); }
 
-// 房子：at(沿街, 往內) → 平面座標
-function house(G, signs, { at, w, depth, floors, tint, shops }) {
-  const col = TINTS[Math.floor(tint * TINTS.length)], shopH = 3.6, H = shopH + floors * 3.2, bays = Math.max(1, Math.round(w / 3.2)), O = at(0, 0), I = at(0, 1), T = at(1, 0);
-  const inward = [I[0] - O[0], 0, O[1] - I[1]], along = [T[0] - O[0], 0, O[1] - T[1]], neg = v => v.map(x => -x), dark = [.45, .43, .4];
-  G.facade.quad(V(at(0, 0), shopH), V(at(w, 0), shopH), V(at(w, 0), H), V(at(0, 0), H), neg(inward), [0, 0, bays, floors], col);
-  for (const [x, f] of [[0, neg(along)], [w, along]]) G.facade.quad(V(at(x, 0), 0), V(at(x, depth), 0), V(at(x, depth), H), V(at(x, 0), H), f, [0, 0, Math.round(depth / 3.2), floors + 1], col.map(v => v * .92));
-  G.plain.quad(V(at(0, 0), H), V(at(w, 0), H), V(at(w, depth), H), V(at(0, depth), H), UP, undefined, [.5, .48, .45]);
-  G.plain.quad(V(at(0, -.25), H - .1), V(at(w, -.25), H - .1), V(at(w, -.25), H + .8), V(at(0, -.25), H + .8), neg(inward), undefined, col.map(v => v * .8));
-  G.plain.quad(V(at(0, 0), shopH - .7), V(at(w, 0), shopH - .7), V(at(w, 0), shopH), V(at(0, 0), shopH), neg(inward), undefined, dark);
-  if (tint * 97 % 1 > .35) { const [x, , z] = V(at(w * (.3 + tint * .4), depth * .45)); G.steel.add(TANK, x, H + 1.7, z, [1.5, 1.9], WHITE); G.plain.add(TRUNK, x, H + .4, z, [1.3, .8], [.4, .4, .4]); }
-  const sw = w / shops.length;
-  shops.forEach((shop, i) => {
-    const a = i * sw + .15, b = (i + 1) * sw - .15;
-    G[shop ? 'shop' : 'shutter'].quad(V(at(a, .05), 0), V(at(b, .05), 0), V(at(b, .05), shopH - .7), V(at(a, .05), shopH - .7), neg(inward), [0, 0, shop ? 1 : 2, 1]);
-    const color = shop && signColor(shop.kind), uv = shop && signs?.draw(shop.name, color); if (!uv) return;
-    signs.geo.quad(V(at(a, -.18), shopH - .75), V(at(b, -.18), shopH - .75), V(at(b, -.18), shopH + .55), V(at(a, -.18), shopH + .55), neg(inward), uv[1]);
-    const c = new THREE.Color(color), rgb = [c.r, c.g, c.b], y = shopH - .8;                                    // 遮雨棚
-    G.plain.quad(V(at(a, 0), y), V(at(b, 0), y), V(at(b, -1.3), y - .5), V(at(a, -1.3), y - .5), UP, undefined, rgb);
-    const m = i % 2 ? b - .3 : a + .3, z = 4.6 + (i % 2) * .5, box = [V(at(m, -.3), z), V(at(m, -1.5), z), V(at(m, -1.5), z + 3), V(at(m, -.3), z + 3)];
-    for (const face of [neg(along), along]) signs.geo.quad(...box, face, uv[0]);                               // 直式招牌，兩面都是正字
-  });
+  yield;
+  const group = new THREE.Group(), ground = ['asphalt', 'paving', 'paint', 'guide', 'grass', 'decal', 'puddle', 'pool', 'light'];
+  for (const [k, g] of Object.entries(G)) if (g.i.length && k !== 'guide') { const m = g.mesh(mats[k], !ground.includes(k), !['pool', 'light'].includes(k)); if (k === 'pool') m.renderOrder = 3; group.add(m); if (g.p.length > 9000) yield; }
+  if (G.guide.i.length) { group.guide = G.guide.mesh(mats.guide, false, false); group.guide.renderOrder = 2; group.add(group.guide); }
+  if (signs.geo.i.length) group.add(signs.mesh(night));
+  if (wires.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(wires, 3)); group.add(new THREE.LineSegments(g, mats.wire ??= new THREE.LineBasicMaterial({ color: 0x1a1b1d }))); }
+  return group;
 }
 
 function arrow(geo, path, s, lat, glyph, col) {
@@ -229,67 +139,102 @@ function arrow(geo, path, s, lat, glyph, col) {
   for (const [g, k] of [['↰', -1], ['↱', 1]]) if (glyph.includes(g)) { bar([-.5, 0], [.2, 0], [.9, k * .75], [.45, k * .75]); tri([1.35, k * .7], [.05, k * .7], [.7, k * 1.4]); }
 }
 
-function makeCar() {
-  const car = new THREE.Group(), paint = new THREE.MeshPhysicalMaterial({ color: 0xe2571e, metalness: .45, roughness: .32, clearcoat: 1, clearcoatRoughness: .06 });
-  const glass = new THREE.MeshPhysicalMaterial({ color: 0x0b1016, metalness: .2, roughness: .05, clearcoat: 1 }), rubber = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: .9 }), rim = new THREE.MeshStandardMaterial({ color: 0xc8ccd0, metalness: 1, roughness: .25 });
-  const extrude = (pts, width, bevel, mat) => { const g = new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(p => new THREE.Vector2(...p))), { depth: width - bevel * 2, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 3 }); g.translate(0, 0, -width / 2 + bevel); const m = new THREE.Mesh(g, mat); m.castShadow = true; car.add(m); };
-  extrude([[-2.05, .38], [-2.12, .75], [-2, 1.0], [-1.1, 1.05], [.9, 1.0], [1.9, .82], [2.1, .6], [2.05, .38]], 1.78, .1, paint);
-  extrude([[-1.75, 1.02], [-1.25, 1.5], [.1, 1.52], [.95, 1.0]], 1.5, .08, glass);
-  extrude([[-1.2, 1.55], [-1.15, 1.6], [0, 1.61], [.1, 1.56]], 1.36, .04, paint);
-  for (const x of [-1.32, 1.32]) for (const z of [-.82, .82]) for (const [r, w, m] of [[.34, .24, rubber], [.2, .26, rim]]) { const o = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 20), m); o.rotation.x = Math.PI / 2; o.position.set(x, .34, z); o.castShadow = true; car.add(o); }
-  const box = (c, e, w, h, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(.06, h, w), new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: e, roughness: .3 })); o.position.set(-2.2, y, z); car.add(o); };
-  box(0xff1a10, 1.4, .42, .15, .86, -.62); box(0xff1a10, 1.4, .42, .15, .86, .62); box(0xffffff, .2, .5, .17, .62, 0);
-  return { car, paint };
+// ---- 天空：漸層、雲層、太陽，同時當作材質的環境反射光源 ----
+const SKY = {
+  vertexShader: 'varying vec3 d; void main(){ d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+  fragmentShader: `varying vec3 d; uniform vec3 top, low, ground, sunCol, sunDir, cloudHi, cloudLo; uniform float disc, cloud;
+float h(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p){ float v = 0., a = .5; for (int i = 0; i < 5; i++) { v += a * n(p); p = p * 2.03 + 7.1; a *= .5; } return v; }
+void main(){
+  vec3 r = normalize(d); float y = max(r.y, 0.), s = max(dot(r, sunDir), 0.);
+  vec3 c = mix(low, top, pow(y, .5)); c += sunCol * (pow(s, 1800.) * disc + pow(s, 60.) * .22 + pow(s, 6.) * .1);
+  if (r.y > .015) { vec2 p = r.xz / (r.y + .2) * 1.3; float f = smoothstep(.5, .76, fbm(p + 4.)), l = fbm(p * 1.7 + sunDir.xz * .5); c = mix(c, mix(cloudLo, cloudHi, smoothstep(.28, .7, l)), f * cloud * smoothstep(.015, .2, r.y)); }
+  c = mix(c, ground, smoothstep(0., -.06, r.y)); gl_FragColor = vec4(c, 1.);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+};
+function backdrop() {                                       // 遠方天際線：剪影一張、窗燈一張
+  const A = canvas(2048, 256), B = canvas(2048, 256), a = A.getContext('2d'), b = B.getContext('2d'), rnd = random(21);
+  for (const [n, lo, hi, al] of [[120, 26, 92, .34], [120, 18, 70, .58], [130, 10, 44, .85]]) for (let i = 0; i < n; i++) { const w = 18 + rnd() * 34, h = lo + rnd() * rnd() * (hi - lo) * 1.6, x = rnd() * 2048; a.clearRect(x, 256 - h, w, h); b.clearRect(x, 256 - h, w, h); a.fillStyle = `rgba(255,255,255,${al})`; a.fillRect(x, 256 - h, w, h); if (rnd() < .3) a.fillRect(x + w * .3, 256 - h - 7, w * .4, 7); for (let u = x + 2; u < x + w - 2; u += 4) for (let v = 256 - h + 4; v < 254; v += 5) if (rnd() < .26) { b.fillStyle = `rgba(255,${190 + rnd() * 50 | 0},${120 + rnd() * 90 | 0},${(.2 + rnd() * .45) * al})`; b.fillRect(u, v, 1.4, 1.6); } }
+  const g = new THREE.CylinderGeometry(440, 440, 128, 48, 1, true), mk = (c, o) => { const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: t, side: THREE.BackSide, transparent: true, depthWrite: false, fog: false, ...o })); m.renderOrder = -1; return m; };
+  return [mk(A, {}), mk(B, { blending: THREE.AdditiveBlending })];
 }
+const LIGHT = {                                             // 白天低角度偏暖、高角度偏白；夜晚
+  low: { top: 0x4f79ad, low: 0xf1c795, sun: 0xffa45c, power: 3.8, env: .7, fill: .42, haze: 0xc9b6a6, far: 0x9d98a3 }, high: { top: 0x1552ae, low: 0x9fc6ea, sun: 0xffefd8, power: 4.5, env: .75, fill: .5, haze: 0xb7cbdc, far: 0x8ba2b8 },
+  night: { top: 0x050d26, low: 0x2b3654, sun: 0x9db4e6, power: .45, env: 1.1, fill: .85, haze: 0x1a2136, far: 0x141b30 },
+};
 
-export function createScene(canvas) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(58, 1, .3, 700), mats = makeMaterials(), chunks = new Map(), { car, paint } = makeCar();
-  scene.add(car); scene.fog = new THREE.Fog(0xc9dbe8, 130, 330);
+export function createScene(cv) {
+  const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(58, 1, .3, 900), mats = makeMaterials(), chunks = new Map(), { car, paint, tail, plate } = heroCar();
+  scene.add(car); scene.fog = new THREE.Fog(0xb7cbdc, 90, 430);
+  const U = Object.fromEntries(['top', 'low', 'ground', 'sunCol', 'cloudHi', 'cloudLo'].map(k => [k, { value: new THREE.Color() }])); Object.assign(U, { sunDir: { value: new THREE.Vector3(0, 1, 0) }, disc: { value: 0 }, cloud: { value: 0 } });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 20), new THREE.ShaderMaterial({ ...SKY, uniforms: U, side: THREE.BackSide, depthWrite: false })); sky.renderOrder = -2;
+  const envScene = new THREE.Scene(); envScene.add(sky.clone()); const [far, farLights] = backdrop(); scene.add(sky, far, farLights);
+  const sun = new THREE.DirectionalLight(0xffffff, 3); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0004; sun.shadow.normalBias = .04; sun.shadow.radius = 2.5;
+  Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 1, far: 260 }); scene.add(sun, sun.target);
+  const fill = new THREE.HemisphereLight(0xffffff, 0xffffff, .5); scene.add(fill);           // 補光：讓陰影裡仍看得到材質
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(520, 40), new THREE.MeshStandardMaterial({ color: 0x8f8c84, roughness: 1 })); floor.rotation.x = -Math.PI / 2; floor.position.y = -.09; floor.receiveShadow = true; scene.add(floor);
+  const flat = (w, l, m) => { const o = new THREE.Mesh(new THREE.PlaneGeometry(l, w).rotateX(-Math.PI / 2), m); car.add(o); return o; }, glow = c => new THREE.MeshBasicMaterial({ map: mats.pool.map, color: c, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false });
+  const under = flat(3, 5.9, new THREE.MeshBasicMaterial({ map: mats.pool.map, color: 0x000000, transparent: true, depthWrite: false, opacity: .8 })); under.position.y = .045; under.renderOrder = 3;       // 車底陰影
+  const beams = [-.62, .62].map(z => { const o = flat(4.6, 20, glow(0x5c5644)); o.position.set(14.5, .06, z * 1.5); return o; }), rear = flat(3, 3.6, glow(0x4a0803)); rear.position.set(-3.4, .05, 0); for (const o of [...beams, rear]) o.renderOrder = 3;
 
-  // 天空：同時當作 PBR 材質的環境反射光源
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 24, 16), new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true, fog: false, depthWrite: false }));
-  const pos = sky.geometry.attributes.position, col = [], top = new THREE.Color(0x4f8fd0), low = new THREE.Color(0xc9dbe8), ground = new THREE.Color(0x77756f);
-  for (let i = 0; i < pos.count; i++) { const h = pos.getY(i) / 500, c = h < -.02 ? ground : low.clone().lerp(top, Math.min(1, Math.max(0, h) * 1.8)); col.push(c.r, c.g, c.b); }
-  sky.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); scene.add(sky);
-  const env = new THREE.Scene(), glow = new THREE.Mesh(new THREE.SphereGeometry(28, 12, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(30, 27, 22) })), sunDir = new THREE.Vector3(-.45, .8, .4).normalize();
-  glow.position.copy(sunDir).multiplyScalar(400); 
-  const dome = sky.clone(); dome.geometry = sky.geometry.clone(); const dc = dome.geometry.attributes.color;                 // 環境光用較不藍的天空，陰影才不會偏藍
-  for (let i = 0; i < dc.count; i++) { const g = (dc.getX(i) + dc.getY(i) + dc.getZ(i)) / 3; dc.setXYZ(i, ...[dc.getX(i), dc.getY(i), dc.getZ(i)].map(v => g + (v - g) * .35)); }
-  env.add(dome, glow);
-  const pmrem = new THREE.PMREMGenerator(renderer); scene.environment = pmrem.fromScene(env, 0, 1, 600).texture; scene.environmentIntensity = .95; pmrem.dispose();
-  const sun = new THREE.DirectionalLight(0xfff1dc, 3); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -.0006; sun.shadow.normalBias = .05;
-  Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 220 }); scene.add(sun, sun.target);
-  const floor = new THREE.Mesh(new THREE.CircleGeometry(480, 32), new THREE.MeshStandardMaterial({ color: 0x8d8b85, roughness: 1 })); floor.rotation.x = -Math.PI / 2; floor.position.y = -.08; floor.receiveShadow = true; scene.add(floor);
-
-  let trip = null, ratio = Math.min(2, devicePixelRatio || 1), slow = 0, seen = 0, prev = 0;
-  const drop = (k, g) => { scene.remove(g); g.traverse(o => { o.geometry?.dispose(); if (o.material?.map?.isCanvasTexture) { o.material.map.dispose(); o.material.dispose(); } }); chunks.delete(k); };
+  // 畫質：0 電腦、1 手機預設（陰影每移動 2.5 公尺才更新）、2 降解析度、3 不算陰影
+  let level = navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.height) < 900 ? 1 : 0, pending = null; const shadowAt = new THREE.Vector3(1e9, 0, 0);
+  const quality = () => { const still = level > 0; car.traverse(o => { if (o.userData.solid ??= o.castShadow) o.castShadow = !still; }); renderer.shadowMap.autoUpdate = !still; sun.castShadow = level < 3; shadowAt.x = 1e9; const size = still ? 1024 : 2048; if (sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); sun.shadow.map = null; } };
+  let trip = null, slow = 0, seen = 0, prev = 0, night = false, envMap = null; const sunDir = new THREE.Vector3(0, 1, 0);
+  const drop = (k, g) => { scene.remove(g); g.traverse(o => { o.geometry?.dispose(); if (o.material?.map?.isCanvasTexture && !Object.values(mats).includes(o.material)) { o.material.map.dispose(); o.material.dispose(); } }); chunks.delete(k); };
+  const clear = () => { pending = null; for (const [k, g] of [...chunks]) drop(k, g); };
   const api = {
-    renderer, chunks,
-    resize() { const b = canvas.getBoundingClientRect(); renderer.setPixelRatio(ratio); renderer.setSize(b.width, b.height, false); camera.aspect = b.width / Math.max(1, b.height); camera.fov = camera.aspect < 1 ? 64 : 50; camera.updateProjectionMatrix(); },
-    load(t) { for (const [k, g] of [...chunks]) drop(k, g); trip = t; },
+    renderer, chunks, get level() { return level; },
+    resize() { const b = cv.getBoundingClientRect(); renderer.setPixelRatio(Math.min([2, 1.5, 1, 1][level], devicePixelRatio || 1)); renderer.setSize(b.width, b.height, false); camera.aspect = b.width / Math.max(1, b.height); camera.fov = camera.aspect < 1 ? 62 : 48; camera.updateProjectionMatrix(); },
+    load(t) { clear(); trip = t; },
+    // mode：auto 依現在時間與地點、day、night。回傳實際用的是不是夜晚
+    light(mode, { lon, lat }) {
+      const now = sunAt(Date.now(), lon, lat); night = mode === 'night' || mode === 'auto' && now.alt < 1;
+      const alt = night ? 38 : mode === 'day' && now.alt < 14 ? 40 : Math.max(11, now.alt), az = night ? 230 : mode === 'day' && now.alt < 14 ? 215 : now.az, k = Math.min(1, Math.max(0, (alt - 8) / 26)), r = Math.PI / 180;
+      const C = key => { const c = new THREE.Color(night ? LIGHT.night[key] : LIGHT.low[key]); return night ? c : c.lerp(new THREE.Color(LIGHT.high[key]), k); }, num = key => night ? LIGHT.night[key] : LIGHT.low[key] + (LIGHT.high[key] - LIGHT.low[key]) * k;
+      sunDir.set(Math.sin(az * r) * Math.cos(alt * r), Math.sin(alt * r), -Math.cos(az * r) * Math.cos(alt * r)); U.sunDir.value.copy(sunDir);
+      U.top.value.copy(C('top')); U.low.value.copy(C('low')); U.sunCol.value.copy(C('sun')); U.ground.value.set(night ? 0x1a1a20 : 0x77746c); U.cloudHi.value.set(night ? 0x2b2c40 : 0xffffff); U.cloudLo.value.set(night ? 0x11131f : 0x9fb0c2); U.cloud.value = night ? .5 : .88;
+      sun.color.copy(C('sun')); sun.intensity = num('power'); scene.fog.color.copy(C('haze')); far.material.color.copy(C('far')); farLights.visible = night; renderer.toneMappingExposure = night ? 1.3 : .95;
+      fill.color.set(night ? 0x56648f : 0xe6edf4); fill.groundColor.set(night ? 0x7a5230 : 0xb9ad98); fill.intensity = num('fill');
+      const keep = [U.top.value.clone(), U.low.value.clone()]; for (const c of [U.top.value, U.low.value]) { const g = c.r * .3 + c.g * .59 + c.b * .11; c.lerp(new THREE.Color(g, g, g), night ? .2 : .55); }   // 環境光用較中性的天空，陰影不偏藍
+      U.disc.value = 0; const pm = new THREE.PMREMGenerator(renderer); envMap?.dispose(); envMap = pm.fromScene(envScene, 0, 1, 1000); scene.environment = envMap.texture; scene.environmentIntensity = num('env'); pm.dispose(); U.top.value.copy(keep[0]); U.low.value.copy(keep[1]); U.disc.value = night ? 0 : 26;
+      for (const m of Object.values(mats)) if (m.userData?.glow) m.emissiveIntensity = m.userData.glow[night ? 1 : 0];
+      mats.pool.visible = night; tail.emissiveIntensity = night ? 1.5 : .6; plate.emissiveIntensity = night ? .5 : .05; under.material.opacity = night ? .55 : .8; for (const o of [...beams, rear]) o.visible = night;
+      clear(); return night;
+    },
     // 畫出里程 s 的畫面；sure = false 時車子變灰，代表車道是推估的
     render(s, sure = true, moving = false) {
       if (!trip) return;
       const first = Math.floor((s - BEHIND) / CHUNK), last = Math.floor(Math.min(s + AHEAD, trip.length + 70) / CHUNK);
       for (const [k, g] of [...chunks]) if (k < first || k > last) drop(k, g);
-      let budget = chunks.size ? 1 : 99;                    // 行駛中一個畫面最多蓋一段街，避免卡頓
-      for (let k = first; k <= last && budget; k++) if (!chunks.has(k)) { const g = buildChunk(trip, mats, k); chunks.set(k, g); scene.add(g); budget--; }
+      // 第一次一口氣蓋完；行駛中每個畫面最多花 5 毫秒，一段街分幾個畫面蓋好，避免卡頓
+      const begin = performance.now(), rush = !chunks.size || !moving;
+      if (pending && (pending.k < first || pending.k > last)) pending = null;
+      for (let k = first; k <= last; k++) {
+        if (chunks.has(k)) continue; if (pending?.k !== k) { if (pending && !rush) k = pending.k; else pending = { k, work: buildChunk(trip, mats, k, night) }; }
+        let r; do r = pending.work.next(); while (!r.done && (rush || performance.now() - begin < 5));
+        if (!r.done) break; chunks.set(pending.k, r.value); scene.add(r.value); pending = null; shadowAt.x = 1e9; if (!rush) break;
+      }
       for (const [k, g] of chunks) if (g.guide) g.guide.visible = k * CHUNK < s + 150;     // 折返路線的回程綠線先不顯示
-      const p = carPoint(trip, s), a = carPoint(trip, s - 1), b = carPoint(trip, s + 1), back = carPoint(trip, s - 10), look = carPoint(trip, s + 14);
-      car.position.set(p[0], 0, -p[1]); car.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); paint.color.set(sure ? 0xe2571e : 0x8a8f96);
-      const f = Math.hypot(look[0] - back[0], look[1] - back[1]) || 1, u = [(look[0] - back[0]) / f, (look[1] - back[1]) / f];   // 鏡頭跟在車後，轉彎時車子仍在畫面中間
-      camera.position.set(p[0] - u[0] * 10.5, 4.6, -p[1] + u[1] * 10.5); camera.lookAt(p[0] + u[0] * 14, 1.1, -p[1] - u[1] * 14);
-      sky.position.copy(camera.position); floor.position.x = p[0]; floor.position.z = -p[1];
-      sun.target.position.set(look[0], 0, -look[1]); sun.position.copy(sun.target.position).addScaledVector(sunDir, 110);
+      const p = carPoint(trip, s), a = carPoint(trip, s - 1), b = carPoint(trip, s + 1), back = carPoint(trip, s - 9), look = carPoint(trip, s + 13);
+      car.position.set(p[0], 0, -p[1]); car.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); paint.color.set(sure ? 0xb3260f : 0x7d8288);
+      const f = Math.hypot(look[0] - back[0], look[1] - back[1]) || 1, u = [(look[0] - back[0]) / f, (look[1] - back[1]) / f], far0 = camera.aspect < 1 ? 9.6 : 8.8;   // 鏡頭低而近，跟在車後
+      camera.position.set(p[0] - u[0] * far0, 3.3, -p[1] + u[1] * far0); camera.lookAt(p[0] + u[0] * 12, 1.35, -p[1] - u[1] * 12);
+      for (const o of [sky, far, farLights]) o.position.set(camera.position.x, o === sky ? camera.position.y : 58, camera.position.z); floor.position.x = p[0]; floor.position.z = -p[1];
+      sun.target.position.set(p[0] + u[0] * 26, 0, -p[1] - u[1] * 26); sun.position.copy(sun.target.position).addScaledVector(sunDir, 130);
+      if (level > 0 && shadowAt.distanceTo(sun.target.position) > 2.5) { shadowAt.copy(sun.target.position); renderer.shadowMap.needsUpdate = true; } else if (level > 0) { sun.target.position.copy(shadowAt); sun.position.copy(shadowAt).addScaledVector(sunDir, 130); }
       renderer.render(scene, camera);
-      // 跑不動就自動降畫質：先降解析度，再關陰影
+      // 跑不動就自動降一級畫質
       const now = performance.now(), dt = now - prev; prev = now; if (!moving || dt > 500) { seen = slow = 0; return; }
-      seen++; slow += dt; if (seen < 90) return;
-      if (slow / seen > 34) { if (ratio > 1) { ratio = Math.max(1, ratio - .5); api.resize(); } else if (sun.castShadow) sun.castShadow = false; }
+      seen++; slow += dt; if (seen < 60) return;
+      if (slow / seen > 40 && level < 3) { level++; quality(); api.resize(); }
       seen = slow = 0;
     },
   };
-  return api;
+  quality(); api.light('auto', { lon: 121.55, lat: 25.06 }); return api;
 }

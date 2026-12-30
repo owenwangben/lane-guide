@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, SEG, CROSS } from './lane.js';
-import { allowedLanes, buildTrip, carLat, carPoint, laneAt, makePath, needReroute, onRoute, readFix, spanAt } from './nav.js';
+import { allowedLanes, buildTrip, carLat, carPoint, laneAt, makePath, needReroute, onRoute, readFix, spanAt, sunAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
 const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, { LINE, SEG, CROSS })]));
@@ -62,4 +62,13 @@ assert(!needReroute(st, off, c(50), 1000)); assert(!needReroute(st, { s: 1 }, c(
 assert(needReroute(st, off, c(60), 5600), '連續離開 2 秒要重算'); assert(!needReroute(st, off, c(160), 9000), '10 秒內不重複');
 assert(!needReroute(st, off, c(70), 60000), '停在原地不重算'); assert(needReroute(st, off, c(100), 61000), '又移動 30 公尺以上要重算');
 assert(readFix({ ...fix, latitude: lat + 0.01 }, t).off && !readFix({ ...fix, accuracy: 120 }, t).off, 'GPS 誤差大不算離開路線');
+// 街景變化：同側相鄰的建地不能同類型、同牆面、同顏色；一條路要看得到多種類型
+for (const [id, t] of Object.entries(trips)) for (const side of [1, -1]) {
+  const row = t.lots.filter(l => l.side === side);
+  row.forEach((l, i) => { const p = row[i - 1]; if (p) assert(l.kind !== p.kind && l.tint !== p.tint || l.s1 - l.s0 < 14, `${id} ${Math.round(l.s0)}m 相鄰建地重複`); });
+  if (row.length > 60) assert(new Set(row.map(l => l.kind)).size >= 6, `${id} 建地類型太少`);
+}
+// 太陽：台北 2026-12-30 正午約 42 度、在正南方；晚上七點在地平線下
+const noon = sunAt(Date.UTC(2026, 11, 30, 4), 121.55, 25.06); near(noon.alt, 41.7, 1, '正午太陽高度'); near(noon.az, 180, 5, '正午太陽方位');
+assert(sunAt(Date.UTC(2026, 11, 30, 11), 121.55, 25.06).alt < -15);
 console.log(`全部通過（${Object.keys(trips).length} 條路線，${Math.round(Object.values(trips).reduce((a, t) => a + t.length, 0) / 1000)} 公里）`);
