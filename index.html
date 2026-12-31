@@ -91,7 +91,7 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
     <div class="bar"><input type="search" id="to" placeholder="目的地：地址或地標" aria-label="目的地" autocomplete="off" required><button class="go" id="plan">規劃</button></div>
   </form>
   <div id="picks" class="search"></div>
-  <select id="preset" class="search" aria-label="示範路線"><option value="">或選一條示範路線（已手標車道）</option></select>
+  <select id="preset" class="search" aria-label="常用目的地"><option value="">或選一個常用目的地</option></select>
   <div class="bar run"><button id="gps" class="go wide">開始 GPS</button></div>
   <div class="bar run"><button id="voice" class="wide" aria-pressed="true">聲音開</button><button id="light" class="wide" aria-label="光線">自動</button></div>
   <button id="again" class="trip">重選目的地</button>
@@ -164,18 +164,21 @@ async function reroute({ longitude: lon, latitude: lat, heading, speed }) {
     lost = '已離開路線'; drift.at = null; status('重新規劃失敗，10 秒後再試。', true);
   }
 }
-$('find').onsubmit = e => { e.preventDefault(); busy(async () => {
+async function startPoint() {                               // 起點欄的地址；空白就用目前位置
   $('picks').replaceChildren(); status('搜尋地址…');
-  const fromText = $('from').value.trim(), start = fromText ? (await geocode(fromText, here))[0] : await locate();
-  if (!start) throw Error(`找不到起點「${fromText}」。`);
-  const found = await geocode($('to').value.trim(), start);
+  const typed = $('from').value.trim(), start = typed ? (await geocode(typed, here))[0] : await locate();
+  if (!start) throw Error(`找不到起點「${typed}」。`);
+  return start;
+}
+$('find').onsubmit = e => { e.preventDefault(); busy(async () => {
+  const start = await startPoint(), found = await geocode($('to').value.trim(), start);
   if (!found.length) throw Error('找不到這個目的地，試試完整地址，例如「台北市松山區民生東路五段163號」。');
   if (found.length === 1) return go(start, found[0]);
   status('找到多個結果，請選一個：');
   $('picks').replaceChildren(...found.map(f => { const b = document.createElement('button'); b.type = 'button'; b.textContent = `${f.name}（距起點 ${(meters(start, f) / 1000).toFixed(1)} 公里）`; b.onclick = () => busy(() => go(start, f)); return b; }));
 }); };
 PRESETS.forEach((p, i) => $('preset').add(new Option(p.name, i)));
-$('preset').onchange = e => { const p = PRESETS[e.target.value]; e.target.value = ''; if (p) busy(() => go(p.from, p.to)); };
+$('preset').onchange = e => { const p = PRESETS[e.target.value]; e.target.value = ''; if (p) busy(async () => go(await startPoint(), p)); };
 $('again').onclick = () => { stop(); view('search'); toPanel(); status('灰色奧迪是示範車，代表該走的車道，不是你的位置。路上的線是黃色時，車道數是推估。'); };
 
 // ---- 提示 ----
