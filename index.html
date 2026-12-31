@@ -99,7 +99,7 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
   <small class="info run">請由副駕操作，一切以現場標線、號誌為準。招牌：有店名的是 OSM 實際店家，只有類別的由程式產生。<br>© OpenStreetMap contributors · Valhalla · Powered by Esri · 國土測繪中心</small>
 </section>
 <script type="module">
-import { LINE, SEG, CROSS, PRESETS } from './lane.js';
+import { LABELS, PRESETS } from './lane.js';
 import { buildTrip, cue, laneAt, needReroute, readFix, simSpeed, skip, spanAt } from './nav.js';
 import { geocode, fetchRoute, fetchStreet, landUse, meters, prepend } from './services.js';
 import { makeDriveSound } from './sound.js';
@@ -126,7 +126,7 @@ async function busy(work) {
   try { await work(); } catch (e) { console.error(e); status(e.name === 'TimeoutError' ? '查詢逾時，請再試一次。' : e.name === 'TypeError' ? '連不上查詢服務，請確認網路。' : e.message, true); }
   $('plan').disabled = false;
 }
-function use(route) { trip = buildTrip({ ...route, ...known }, { LINE, SEG, CROSS }); trip.dots = Array.from({ length: Math.ceil(trip.length / 6) + 1 }, (_, i) => trip.path.at(Math.min(i * 6, trip.length)));
+function use(route) { trip = buildTrip({ ...route, ...known }, LABELS); trip.dots = Array.from({ length: Math.ceil(trip.length / 6) + 1 }, (_, i) => trip.path.at(Math.min(i * 6, trip.length)));
   $('pos').max = Math.floor(trip.length); document.body.classList.add('on'); world?.resize(); shine(); world?.load(trip); if (trip.open) survey(trip); }
 // 國道與橋的兩側：每 60 公尺查一次土地利用（右近、右遠、左近、左遠），查到後重畫；查不到就用程式變化
 async function survey(t) {
@@ -200,7 +200,8 @@ function say(key, t) {
   spoken = key; spokeAt = performance.now(); speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-TW'; speechSynthesis.speak(u);
 }
-const NOTE = { guess: '沒有車道資料，車道數是推估', count: '沒有箭頭資料，走法是推估', label: '', osm: '' }, NEXT = $('next').parentElement;
+// 車道數的來源要講清楚：只有手標路段對照過航照；OSM 是網友標的，抽查發現有標錯的
+const NOTE = { guess: '沒有車道資料，車道數是推估', count: '車道數來自 OSM，未確認；走法是推估', osm: '車道數來自 OSM，未確認', label: '' }, NEXT = $('next').parentElement;
 function paint(moving) {
   if (!trip) return;
   const q = spanAt(trip, s), lane = laneAt(trip, s), e = trip.events.find(x => x.s > s + .5);

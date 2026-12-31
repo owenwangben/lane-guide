@@ -58,7 +58,7 @@ function readLanes(edge, tags = {}) {
 const VERB = { 9: ['靠右', 1], 10: ['右轉', 1], 11: ['右後方轉彎', 1], 12: ['迴轉', 1], 13: ['迴轉', -1], 14: ['左後方轉彎', -1], 15: ['左轉', -1], 16: ['靠左', -1],
   18: ['走右側匝道', 1], 19: ['走左側匝道', -1], 20: ['從右側出口離開', 1], 21: ['從左側出口離開', -1], 23: ['靠右', 1], 24: ['靠左', -1], 26: ['進入圓環', 0], 27: ['離開圓環', 0] };
 
-// label：{ LINE, SEG, CROSS } 手標車道，路線經過時優先採用
+// label：手標車道 { LINE, SEG, CROSS }，可以給多組；路線經過時優先採用
 export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides = [], levels = [] }, label) {
   const path = makePath(shape), length = path.length;
   const between = (s0, s1) => { const a = path.dir(s0), b = path.dir(s1); return Math.atan2(a[1] * b[0] - a[0] * b[1], a[0] * b[0] + a[1] * b[1]) / RAD; };
@@ -96,7 +96,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
     }
   });
 
-  if (label) ({ segs, crosses } = applyLabel(path, segs, crosses, label));
+  for (const l of [label ?? []].flat()) ({ segs, crosses } = applyLabel(path, segs, crosses, l));
 
   crosses = crosses.sort((p, q) => p.a - q.a).reduce((out, c) => {
     const p = out.at(-1);
@@ -132,7 +132,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
 
   linkSpans(spans, crossAt, joins);
   // OSM 的線畫在單向車道群的正中央：往左移半個路寬，橫向 0 才是內側路緣。路寬改變時慢慢移過去
-  const mid = q => q.opp === 'line' || q.src === 'label' || q.roundabout ? 0 : -q.width / 2, base = new Float32Array(Math.ceil(length) + 2), pt = path.pt;
+  const mid = q => q.at ?? (q.opp === 'line' || q.src === 'label' || q.roundabout ? 0 : -q.width / 2), base = new Float32Array(Math.ceil(length) + 2), pt = path.pt;
   for (const q of spans) for (let s = Math.ceil(q.s); s < base.length && s <= q.end + 1; s++) base[s] = q.prev ? mix(mid(q.prev), mid(q), ease((s - q.s) / q.ease)) : mid(q);
   path.shift = s => { s = clamp(s, 0, length); const i = Math.floor(s); return mix(base[i], base[i + 1], s - i); };
   path.pt = (s, lat) => pt(s, lat + path.shift(s));
@@ -143,7 +143,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
   for (const o of islands) {
     const [A, B, C] = [o.a + 4, (o.a + o.b) / 2, o.b - 4].map(s => path.at(s)), d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1])), q = [A, B, C].map(p => p[0] ** 2 + p[1] ** 2);
     o.c = [(q[0] * (B[1] - C[1]) + q[1] * (C[1] - A[1]) + q[2] * (A[1] - B[1])) / d, (q[0] * (C[0] - B[0]) + q[1] * (A[0] - C[0]) + q[2] * (B[0] - A[0])) / d];
-    o.r = Math.hypot(A[0] - o.c[0], A[1] - o.c[1]) - 3;
+    o.r = Math.hypot(A[0] - o.c[0], A[1] - o.c[1]) - Math.max(3, .4 - path.shift((o.a + o.b) / 2));   // 中央島到最內側車道為止
   }
 
   planLanes(spans, crossAt);
@@ -168,7 +168,7 @@ function linkSpans(spans, crossAt, joins) {
   spans.forEach((q, i) => {
     const p = spans[i - 1]; q.shift = q.taper = q.ease = 0; if (!p) return;
     const c = crossAt(q.s), dn = q.n - p.n, len = q.end - q.s, near = joins.filter(j => Math.abs(j.s - q.s) < 30 && j.into === dn > 0).map(j => j.side), only = d => near.length > 0 && near.every(x => x === d);
-    q.ease = clamp(c ? c.b - q.s : p.turn ? 60 : 45, 8, Math.max(8, len * .7));
+    q.ease = clamp(c ? Math.min(c.b - q.s, c.fixed ? 20 : 40) : p.turn ? 60 : 45, 8, Math.max(8, len * .7));   // 手標的圓環很長，進圓環前就要銜接完
     if (sharp(p.turn)) return;
     if (dn > 0) {
       const left = clamp(leftOnly(q.arrows) - leftOnly(p.arrows), 0, dn);

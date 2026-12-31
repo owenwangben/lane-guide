@@ -1,12 +1,12 @@
 // 執行：node check.mjs（不用連網，路線資料存在 fixtures.json，© OpenStreetMap contributors）
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { LINE, SEG, CROSS } from './lane.js';
+import { LINE, LABELS } from './lane.js';
 import { landKind } from './services.js';
 import { allowedLanes, blocked, buildTrip, chase, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, lotAt, makePath, nearTrack, needReroute, onRoute, random, readFix, rightAt, signalAt, simSpeed, skip, spanAt, stepTraffic, sunAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
-const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, { LINE, SEG, CROSS })]));
+const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, LABELS)]));
 const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}：${a} 應接近 ${b}`);
 
 for (const [id, t] of Object.entries(trips)) {
@@ -50,6 +50,10 @@ const one = tags => buildTrip({ shape: [[121.5, 25], [121.51, 25]], edges: [{ ..
 assert.equal(one({ lanes: '4' }).n, 2); assert.equal(one({}).src, 'guess');
 assert.notEqual(one({ oneway: 'yes', lanes: '3', 'bus:lanes': 'yes|designated|yes' }).lane, 2);
 assert.deepEqual(one({ oneway: 'yes', 'turn:lanes': 'left|through|through;right' }).arrows, ['↰', '↑', '↑↱']);
+
+// 民生東路西向：四段是 2 線（航照），不能照 OSM 的 4 線；三段是 4 線
+for (const q of trips.west.spans) { if (q.name === '民生東路四段') assert.equal(q.n, 2, '四段西向 ' + Math.round(q.s)); if (q.name === '民生東路三段') assert.equal(q.n, 4, '三段西向'); }
+assert(trips.west.spans.filter(q => q.name === '民生東路四段').reduce((a, q) => a + q.end - q.s, 0) > 550, '四段西向要整段都有'); assert.equal(trips.west.spans.at(-1).src, 'count', '出了手標路段要標示為 OSM');
 
 // 高低型態：高架、隧道、平面照標籤分開；高架下的地面比路面低，隧道上方有山；市區短橋當平面
 const road = (list, kind = 'motorway') => buildTrip({ shape: list.concat(0).map((_, i) => [121.5 + i * .005, 25]), edges: list.map((x, i) => ({ ...edge, traversability: 'forward', road_class: kind, way_id: i + 1, begin_shape_index: i, end_shape_index: i + 1, ...x })), maneuvers: [], tags: { 4: { embankment: 'yes' } } });
