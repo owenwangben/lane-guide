@@ -92,6 +92,12 @@ for (const [id, t] of Object.entries(trips)) {
   if (t.length > 1500) assert(met > 0, id + ' 完全沒有對向車');
 }
 
+// 同一條路轉彎不說「進」；直行上匝道也要提示。復北地下道 → 濱江街 → 國道 1 號的實際情況
+const binjiang = buildTrip({ shape: [[121.5443, 25.0705], [121.5443, 25.0723], [121.5363, 25.0726], [121.5356, 25.0731], [121.5347, 25.0731], [121.5320, 25.0739]],
+  edges: [['復北地下道'], ['濱江街'], ['濱江街'], ['濱江街'], ['圓山交流道']].map((names, i) => ({ ...edge, names, way_id: 90 + i, begin_shape_index: i, end_shape_index: i + 1, use: i === 4 ? 'ramp' : 'road' })),
+  maneuvers: [{ type: 1, i: 0, name: '' }, { type: 15, i: 1, name: '濱江街' }, { type: 15, i: 3, name: '濱江街' }, { type: 17, i: 4, name: '國道1號' }] }), bend3 = binjiang.events.map(e => e.text);
+assert.equal(bend3.filter(t => t.includes('左轉進濱江街')).length, 1, '濱江街只能轉進一次：' + bend3); assert(bend3.some(t => t.includes('左轉，繼續走濱江街'))); assert(bend3.some(t => t.includes('上匝道，往國道1號'))); assert.equal(binjiang.crosses.filter(c => c.name === '濱江街').length, 1, '濱江街的路名牌只立一次');
+
 // GPS
 const t = trips.p0, path = makePath(LINE), [lon, lat] = LINE[30], fix = { longitude: lon, latitude: lat + 10 / 111195, accuracy: 8, heading: 85, speed: 10 };
 near(readFix(fix, t).s, path.project(lon, lat).s - 12, 6, 'GPS 對位');

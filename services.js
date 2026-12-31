@@ -14,8 +14,16 @@ export async function geocode(text, near) {
     const { candidates } = await get('https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?' + q);
     const found = (candidates ?? []).filter(c => c.score >= 80).map(c => ({ name: c.address.replace(/, \d+$/, ''), lon: c.location.x, lat: c.location.y }))
       .filter((c, i, all) => !all.slice(0, i).some(o => meters(o, c) < 60));   // 60 公尺內當作同一個地點
+    // 唯一的結果在 50 公里外，又不是門牌：可能是別的縣市的同名地點，再查一次，列出來給人選
+    if (near && found.length === 1 && !/\d/.test(text) && meters(near, found[0]) > 5e4) {
+      const more = await places(text).catch(() => []);
+      return [...more, ...found].filter((c, i, all) => !all.slice(0, i).some(o => meters(o, c) < 1000)).sort((a, b) => meters(near, a) - meters(near, b));
+    }
     if (found.length) return found;
   } catch (e) { console.warn('ArcGIS', e); }
+  return places(text);
+}
+async function places(text) {
   const q = new URLSearchParams({ format: 'jsonv2', q: text, countrycodes: 'tw', limit: 5, 'accept-language': 'zh-TW' });
   return (await get('https://nominatim.openstreetmap.org/search?' + q)).map(c => ({ name: c.display_name, lon: +c.lon, lat: +c.lat }));
 }

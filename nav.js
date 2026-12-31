@@ -56,7 +56,7 @@ function readLanes(edge, tags = {}) {
 }
 
 const VERB = { 9: ['靠右', 1], 10: ['右轉', 1], 11: ['右後方轉彎', 1], 12: ['迴轉', 1], 13: ['迴轉', -1], 14: ['左後方轉彎', -1], 15: ['左轉', -1], 16: ['靠左', -1],
-  18: ['走右側匝道', 1], 19: ['走左側匝道', -1], 20: ['從右側出口離開', 1], 21: ['從左側出口離開', -1], 23: ['靠右', 1], 24: ['靠左', -1], 26: ['進入圓環', 0], 27: ['離開圓環', 0] };
+  17: ['上匝道', 0], 18: ['走右側匝道', 1], 19: ['走左側匝道', -1], 20: ['從右側出口離開', 1], 21: ['從左側出口離開', -1], 23: ['靠右', 1], 24: ['靠左', -1], 26: ['進入圓環', 0], 27: ['離開圓環', 0] };
 
 // label：手標車道 { LINE, SEG, CROSS }，可以給多組；路線經過時優先採用
 export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides = [], levels = [] }, label) {
@@ -65,7 +65,8 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
   let turns = maneuvers.filter(m => VERB[m.type] && path.S[m.i] > 15).map(m => {
     let s = path.S[m.i];
     if (m.type === 26) s = path.S[edges.find(e => e.roundabout && e.begin_shape_index >= m.i)?.begin_shape_index ?? m.i];
-    return { type: m.type, s, verb: VERB[m.type][0], dir: VERB[m.type][1], name: m.name, angle: between(s - 14, s + 14) };
+    return { type: m.type, s, verb: VERB[m.type][0], dir: VERB[m.type][1], name: m.name, angle: between(s - 14, s + 14),
+      on: edges.findLast(e => path.S[e.begin_shape_index] <= Math.max(0, s - 40))?.names ?? [] };                // 轉彎前 40 公尺走的路（跳過路口裡的短連接段）
   });
   turns.forEach((t, i) => {                                 // 圓環：比較進出方向，右轉要先靠外側
     const out = turns[i + 1]; if (t.type !== 26 || out?.type !== 27) return;
@@ -107,7 +108,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
   }, []);
   const crossAt = s => crosses.find(c => s >= c.a && s < c.b);
   turns.forEach((t, i) => {                                 // 同一個大路口連續轉兩次時，第二次用自己的位置
-    const c = crossAt(t.s); t.stop = c && !(turns[i - 1]?.stop >= c.a) ? c.a : t.s; if (c && t.dir && !c.name) c.name = t.name;
+    const c = crossAt(t.s); t.stop = c && !(turns[i - 1]?.stop >= c.a) ? c.a : t.s; if (c && t.dir && !c.name && !t.on.includes(t.name)) c.name = t.name;   // 還在同一條路上就不立路名牌
   });
 
   // 路段起點對齊路口的停止線，並在每個大路口、轉彎處切開
@@ -277,7 +278,7 @@ function applyLabel(path, segs, crosses, { LINE, SEG, CROSS }) {
       if (from < Math.min(end, lb)) segs.push({ ...before.findLast(o => o.s <= to(from) + 1e-6) ?? before[0], ...q, s: to(from), src: 'label' });
     });
     segs.sort((p, q) => p.s - q.s);
-    const inside = c => c.b > a && c.a < b, gone = crosses.filter(inside);
+    const inside = c => (c.a + c.b) / 2 > a && (c.a + c.b) / 2 < b, gone = crosses.filter(inside);
     crosses = [...crosses.filter(c => !inside(c)), ...CROSS.filter(c => c[0] > la && c[0] < lb).map(([x, y, name]) => {
       const c = { a: to(x), b: to(y), name, major: true, fixed: true, left: true, right: true };
       return { ...c, arms: gone.filter(g => g.b > c.a - 8 && g.a < c.b + 8).flatMap(g => g.arms) };
@@ -360,7 +361,8 @@ function makeEvents({ path, spans, turns, crosses, length }) {
   const ev = [];
   for (const t of turns) {
     const next = spans.find(q => q.s >= t.stop - 0.5 && q.s > 0);
-    ev.push({ s: t.stop, order: 0, text: t.verb + (t.dir && t.name ? (t.verb.endsWith('轉') ? '進' : '，往') + t.name : '') + (t.dir && next?.n > 1 && next.src !== 'guess' ? `，走第 ${next.lane} 車道` : '') });
+    const stay = t.on.includes(t.name), where = !t.name || !t.dir && t.type !== 17 ? '' : !stay ? (t.verb.endsWith('轉') ? '進' : '，往') + t.name : t.verb === '迴轉' ? '' : '，繼續走' + t.name;   // 已經在這條路上，就不說「進」
+    ev.push({ s: t.stop, order: 0, text: t.verb + where + (t.dir && next?.n > 1 && next.src !== 'guess' ? `，走第 ${next.lane} 車道` : '') });
   }
   spans.forEach((q, i) => {
     const p = spans[i - 1]; if (!p || p.turn) return;
