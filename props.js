@@ -102,34 +102,72 @@ export function scooter(G, [x, y, z], ry, rnd) {
   for (const b of [-.26, .26]) { const p = at(.4, 1.24); G.plain.add(BALL, { ...p, x: p.x + b * S, z: p.z + b * C, sx: .04, sy: .1, sz: .14 }, [.05, .05, .05]); }
 }
 
-// 行人：走路的姿勢，衣服和膚色有變化
-export function person(G, [x, y, z], ry, rnd) {
-  const C = Math.cos(ry), S = Math.sin(ry), k = .93 + rnd() * .14, at = (a, b, h) => [x + a * C + b * S, y + h * k, z - a * S + b * C], pick = l => l[Math.floor(rnd() * l.length)], step = .14 + rnd() * .16;
-  const top = pick([[.75, .74, .7], [.1, .16, .3], [.45, .08, .07], [.12, .3, .26], [.05, .05, .06], [.68, .5, .2], [.35, .42, .5]]), low = pick([[.06, .07, .12], [.1, .1, .1], [.42, .37, .3], [.2, .25, .34]]), skin = pick([[.72, .5, .38], [.62, .42, .31], [.78, .58, .46]]), hair = pick([[.03, .025, .02], [.08, .05, .03], [.3, .29, .28]]);
+// 行人：衣服和膚色有變化。t：走到一步循環的哪裡（0–1）；同一個 rnd 種子畫出同一個人
+export const STRIDE = 1.3;                                  // 左右腳各跨一步共走幾公尺
+export function person(G, [x, y, z], ry, rnd, t = 0) {
+  const C = Math.cos(ry), S = Math.sin(ry), k = .93 + rnd() * .14, at = (a, b, h) => [x + a * C + b * S, y + h * k, z - a * S + b * C], pick = l => l[Math.floor(rnd() * l.length)];
+  const top = pick([[.75, .74, .7], [.1, .16, .3], [.45, .08, .07], [.12, .3, .26], [.05, .05, .06], [.68, .5, .2], [.35, .42, .5]]), low = pick([[.06, .07, .12], [.1, .1, .1], [.42, .37, .3], [.2, .25, .34]]), skin = pick([[.72, .5, .38], [.62, .42, .31], [.78, .58, .46]]), hair = pick([[.03, .025, .02], [.08, .05, .03], [.3, .29, .28]]), sleeve = rnd() < .5 ? top : skin, bag = rnd() < .4 && pick([[.1, .1, .12], [.3, .12, .1], [.12, .22, .3]]);
   contact(G, [x, y, z], .42, .32, ry);
-  for (const e of [-1, 1]) { G.plain.tube([at(e * step + .06, e * .09, .04), at(e * step * .55, e * .09, .45), at(0, e * .085, .88)], [.055, .06, .085], low, 6); G.plain.add(BOX, { x: at(e * step + .06, e * .09, 0)[0], y: y + .04, z: at(e * step + .06, e * .09, 0)[2], ry, sx: .25, sy: .08, sz: .1 }, [.05, .05, .05]); G.plain.tube([at(-e * step * .9, e * .23, .82), at(-e * step * .35, e * .235, 1.1), at(0, e * .19, 1.4)], [.035, .042, .055], rnd() < .5 ? top : skin, 5); }
+  for (const e of [-1, 1]) {
+    const a = (t + (e > 0 ? .5 : 0)) * 6.28319, f = Math.sin(a) * .32, up = Math.max(0, Math.cos(a)) * .13, foot = at(f + .06, e * .09, .04 + up);      // 往前擺的那隻腳離地、膝蓋彎曲
+    G.plain.tube([foot, at(f * .55 + up * .9, e * .09, .46 + up * .5), at(0, e * .085, .88)], [.055, .06, .085], low, 6); G.plain.add(BOX, { x: foot[0], y: foot[1], z: foot[2], ry, sx: .25, sy: .08, sz: .1 }, [.05, .05, .05]);
+    G.plain.tube([at(-f * .85 + .05, e * .23, .84), at(-f * .4 - .03, e * .235, 1.1), at(0, e * .19, 1.4)], [.035, .042, .055], sleeve, 5);
+  }
   G.plain.tube([at(0, 0, .82), at(0, 0, 1), at(0, 0, 1.25), at(0, 0, 1.42), at(0, 0, 1.5)], [.15, .14, .17, .16, .06], top, 8); G.plain.tube([at(0, 0, 1.46), at(.01, 0, 1.56)], [.05, .05], skin, 6);
   const h = at(.02, 0, 1.66), q = at(-.02, 0, 1.7); G.plain.add(BALL, { x: h[0], y: h[1], z: h[2], ry, sx: .21, sy: .25, sz: .18 }, skin); G.plain.add(BALL, { x: q[0], y: q[1], z: q[2], ry, sx: .23, sy: .23, sz: .2 }, hair);
-  if (rnd() < .4) { const b = at(-.17, 0, 1.2); G.plain.add(BOX, { x: b[0], y: b[1], z: b[2], ry, sx: .15, sy: .4, sz: .28 }, pick([[.1, .1, .12], [.3, .12, .1], [.12, .22, .3]])); }
+  if (bag) { const b = at(-.17, 0, 1.2); G.plain.add(BOX, { x: b[0], y: b[1], z: b[2], ry, sx: .15, sy: .4, sz: .28 }, bag); }
 }
 
-export function heroCar() {                                 // 示範車
-  const car = new THREE.Group(), paint = new THREE.MeshPhysicalMaterial({ color: 0xb3260f, metalness: .35, roughness: .3, clearcoat: 1, clearcoatRoughness: .04 }), mesh = (g, m, p = [0, 0, 0]) => { const o = new THREE.Mesh(g, m); o.position.set(...p); o.castShadow = true; car.add(o); return o; }, std = o => new THREE.MeshStandardMaterial(o);
-  const glass = new THREE.MeshPhysicalMaterial({ color: 0x0a0d10, roughness: .03, metalness: .1, clearcoat: 1, clearcoatRoughness: .02 }), black = std({ color: 0x0c0c0d, roughness: .65 }), chrome = std({ color: 0xdfe3e6, metalness: 1, roughness: .12 }), rubber = std({ color: 0x111112, roughness: .92 });
-  mesh(loft([[-2.36, .82, .42, .84], [-2.33, .88, .38, .885], [-2.05, .925, .28, .925], [-1.45, .94, .24, .945], [-.5, .925, .22, .93], [.5, .925, .22, .92], [1.35, .94, .24, .87], [1.95, .9, .28, .79], [2.28, .8, .36, .7], [2.4, .64, .42, .62]], 40, 7), paint);
-  mesh(loft([[-1.9, .7, .84, .925], [-1.4, .72, .84, 1.12], [-.85, .725, .84, 1.29], [-.2, .725, .84, 1.325], [.35, .715, .84, 1.28], [.85, .71, .82, 1.07], [1.15, .7, .8, .89]], 36, 5.5), glass);
-  mesh(loft([[-.98, .66, 1.235, 1.275], [-.8, .7, 1.23, 1.325], [-.2, .705, 1.24, 1.35], [.22, .69, 1.23, 1.32], [.34, .65, 1.235, 1.28]], 32, 6), paint);
-  for (const z of [-1, 1]) mesh(new THREE.BoxGeometry(.1, .46, .04), paint, [-.62, 1.06, z * .715]).rotation.z = -.3;
-  const wheel = new THREE.CylinderGeometry(.345, .345, .25, 28).rotateX(Math.PI / 2), arch = new THREE.CylinderGeometry(.42, .42, .2, 28).rotateX(Math.PI / 2), rim = new THREE.CylinderGeometry(.22, .235, .27, 10).rotateX(Math.PI / 2);
-  for (const x of [-1.42, 1.42]) for (const z of [-1, 1]) { mesh(arch, black, [x, .4, z * .855]); mesh(wheel, rubber, [x, .345, z * .86]); mesh(rim, chrome, [x, .345, z * .862]); }
-  mesh(loft([[-2.44, .7, .4, .52], [-2.4, .88, .36, .56], [-2.2, .93, .36, .56]], 16, 5), chrome); mesh(new THREE.BoxGeometry(.05, .2, 1.58), black, [-2.345, .7, 0]);
-  const tail = std({ color: 0x5c0505, toneMapped: false, emissive: 0xff0a06, emissiveIntensity: .9, roughness: .25 }), plate = std({ color: 0xf2f2ee, roughness: .5, emissive: 0xffffff, emissiveIntensity: .05 });
-  for (const z of [-.42, .42]) for (const d of [-.145, .145]) mesh(new THREE.BoxGeometry(.05, .12, .26), tail, [-2.362, .7, z + d]);
-  // 方向燈：左 -1、右 1，車尾、後視鏡、車頭各一
-  const blink = Object.fromEntries([-1, 1].map(d => { const m = std({ color: 0x8a4508, toneMapped: false, emissive: 0xff8a00, emissiveIntensity: 0, roughness: .3 }); mesh(new THREE.BoxGeometry(.06, .15, .17), m, [-2.35, .7, d * .81]); mesh(new THREE.BoxGeometry(.05, .05, .13), m, [.61, .98, d * .97]); mesh(new THREE.BoxGeometry(.1, .08, .2), m, [2.22, .58, d * .7]); return [d, m]; })); mesh(new THREE.BoxGeometry(.03, .15, .42), plate, [-2.452, .47, 0]);
-  for (const z of [-.5, .5]) mesh(new THREE.CylinderGeometry(.04, .04, .16, 12).rotateZ(Math.PI / 2), chrome, [-2.33, .345, z]);
-  for (const z of [-1, 1]) mesh(new THREE.SphereGeometry(.12, 12, 8), paint, [.72, .97, z * .95]).scale.set(.95, .62, .8);
-  return { car, paint, tail, plate, blink };
+// ---- 示範車：奧迪 RS7 Sportback 的樣子（程式畫的，不是原廠模型）。車頭朝 +x，車長 5 公尺 ----
+// 通過各點的平滑曲線：[[x, 值], …]
+const curve = P => x => {
+  let i = 1; while (i < P.length - 1 && x > P[i][0]) i++; const [a, b] = [P[i - 1], P[i]], h = b[0] - a[0], t = Math.min(1, Math.max(0, (x - a[0]) / h)), m = j => { const l = P[Math.max(0, j - 1)], r = P[Math.min(P.length - 1, j + 1)]; return (r[1] - l[1]) / (r[0] - l[0]); };
+  return (2 * t ** 3 - 3 * t * t + 1) * a[1] + (t ** 3 - 2 * t * t + t) * h * m(i - 1) + (3 * t * t - 2 * t ** 3) * b[1] + (t ** 3 - t * t) * h * m(i);
+};
+// 曲面：每個 x 有一排 [z, y]。both：左右各做一份。caps：頭尾封起來
+function skin(x0, x1, n, row, { both, caps } = {}) {
+  const pos = [], idx = [];
+  for (const d of both ? [1, -1] : [1]) {
+    const base = pos.length / 3, m = row(x0).length; for (let i = 0; i <= n; i++) { const x = x0 + (x1 - x0) * i / n; for (const [z, y] of row(x)) pos.push(x, y, z * d); }
+    for (let i = 0; i < n; i++) for (let j = 0; j < m - 1; j++) { const a = base + i * m + j, b = a + m; idx.push(a, b, a + 1, a + 1, b, b + 1); }
+    if (caps) for (const [i, x] of [[0, x0], [n, x1]]) { const r = row(x), k = pos.length / 3; pos.push(x, (r[0][1] + r[m >> 1][1]) / 2, 0); for (const [z, y] of r) pos.push(x, y, z * d); for (let j = 0; j < m - 1; j++) idx.push(k, k + 1 + j, k + 2 + j); }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+const mirror = half => [...half, ...half.slice(0, -1).reverse().map(([z, y]) => [-z, y])];   // 半邊輪廓（底 → 車頂中央）接成一圈
+export function heroCar() {
+  const car = new THREE.Group(), std = o => new THREE.MeshStandardMaterial(o), two = { side: THREE.DoubleSide };
+  const paint = new THREE.MeshPhysicalMaterial({ color: 0x5c5c55, metalness: .35, roughness: .32, clearcoat: 1, clearcoatRoughness: .04, ...two }), glass = new THREE.MeshPhysicalMaterial({ color: 0x07090b, roughness: .04, metalness: .15, clearcoat: 1, clearcoatRoughness: .02, ...two });
+  const black = std({ color: 0x0b0b0c, roughness: .38, metalness: .2, ...two }), chrome = std({ color: 0xe4e7ea, metalness: 1, roughness: .14 }), rubber = std({ color: 0x101011, roughness: .92 }), alloy = std({ color: 0x8d9095, metalness: .9, roughness: .28 });
+  const tail = std({ color: 0x5c0505, toneMapped: false, emissive: 0xff0a06, emissiveIntensity: .9, roughness: .25 }), plate = std({ color: 0xf2f2ee, roughness: .5, emissive: 0xffffff, emissiveIntensity: .05 }), blue = std({ color: 0x1746a8, roughness: .5 }), red = std({ color: 0xc4100c, roughness: .4 }), lamp = std({ color: 0xf4f6f8, roughness: .15, emissive: 0xffffff, emissiveIntensity: .25 });
+  const parts = new Map(), put = (m, g, o = {}) => { if (!parts.has(m)) parts.set(m, new Geo()); parts.get(m).add(g, { x: 0, y: 0, z: 0, ...o }, WHITE); }, box = (m, x, y, z, sx, sy, sz) => put(m, BOX, { x, y, z, sx, sy, sz });   // 同材質合併，減少繪製次數
+  // 車身：寬度在前後輪上方鼓起，車尾上緣翹起
+  const W = curve([[-2.5, .8], [-2.4, .9], [-2.05, .945], [-1.45, .965], [-.6, .915], [.5, .915], [1.45, .955], [2.05, .9], [2.35, .76], [2.5, .56]]), low = curve([[-2.5, .44], [-2.3, .32], [-1.9, .22], [1.9, .2], [2.3, .22], [2.5, .3]]), side = curve([[-2.5, .9], [-2.3, .95], [-1.45, .945], [0, .9], [1.4, .87], [2, .78], [2.5, .58]]), deck = curve([[-2.5, 1.015], [-2.36, 1.045], [-2.1, 1.02], [-1, .98], [.95, .975], [1.5, .93], [2.1, .82], [2.5, .62]]);
+  put(paint, skin(-2.5, 2.5, 60, x => { const w = W(x), y = low(x), h = side(x), t = Math.max(h + .012, deck(x)); return mirror([[0, y], [w * .86, y], [w * .965, y + .07], [w * .985, y + (h - y) * .45], [w * .97, h - .16], [w, h - .09], [w * .985, h - .025], [w * .93, h + .008], [w * .68, t - .02], [0, t]]); }, { caps: true }));
+  // 車艙：車頂往後一路斜到車尾（Sportback）；整個先做成玻璃，再蓋上車頂與後柱的板件
+  const roof = curve([[-2.26, 1.03], [-1.75, 1.17], [-1.05, 1.335], [-.3, 1.415], [.2, 1.395], [.78, 1.19], [1.24, .96]]), base = curve([[-2.26, .6], [-1.75, .71], [-1, .76], [0, .765], [.75, .74], [1.24, .7]]), half = x => { const b = base(x), r = roof(x), k = Math.min(1, Math.max(0, (r - .95) / .42)), t = b * (1 - .2 * k); return [[b, .9], [b * .99, .97], [t * 1.045, Math.max(.975, r - .1)], [t * .97, Math.max(.98, r - .03)], [t * .8, r - .008], [0, r]]; };
+  const grow = (row, d) => row.map(([z, y]) => [z + d, y + d]);
+  put(glass, skin(-2.26, 1.24, 44, x => mirror(half(x))));
+  put(paint, skin(-1.22, .3, 20, x => mirror(grow(half(x).slice(2), .007))));                                       // 車頂
+  put(paint, skin(-2.26, -1.2, 14, x => { const h = grow(half(x), .007), [a, b] = [h[4], h[5]], k = .42; return [...h.slice(0, 5), [a[0] + (b[0] - a[0]) * k * .3, a[1] + (b[1] - a[1]) * k * .3]]; }, { both: true })); put(paint, skin(.28, 1.24, 12, x => grow(half(x).slice(2, 5), .007), { both: true }));   // 後柱、前柱
+  put(paint, BALL, { x: -1.02, y: 1.36, sx: .2, sy: .1, sz: .05 });   // 鯊魚鰭天線
+  // 輪子：輪拱、胎、雙輻鋁圈
+  const arch = new THREE.CylinderGeometry(.43, .43, .1, 32).rotateX(Math.PI / 2), tyre = new THREE.CylinderGeometry(.365, .365, .27, 32).rotateX(Math.PI / 2), dish = new THREE.CylinderGeometry(.285, .285, .275, 28).rotateX(Math.PI / 2), hub = new THREE.CylinderGeometry(.05, .05, .3, 12).rotateX(Math.PI / 2);
+  for (const x of [-1.45, 1.47]) for (const z of [-1, 1]) { put(black, arch, { x, y: .4, z: z * .915 }); put(rubber, tyre, { x, y: .365, z: z * .845 }); put(black, dish, { x, y: .365, z: z * .846 }); put(chrome, hub, { x, y: .365, z: z * .846 }); for (let i = 0; i < 10; i++) { const a = Math.floor(i / 2) * 1.2566 + (i % 2 ? .13 : -.13); put(alloy, new THREE.BoxGeometry(.24, .032, .28).translate(.15, 0, 0).rotateZ(a), { x, y: .365, z: z * .85 }); } }
+  // 車尾：黑色飾條裡的貫穿式尾燈、四環、RS 銘牌、車牌、黑色下擾流和兩支大橢圓排氣管
+  const X = -2.505; box(black, X, .775, 0, .03, .15, 1.6); box(tail, X - .012, .838, 0, .03, .018, 1.5);
+  for (const d of [-1, 1]) for (let i = 0; i < 7; i++) box(tail, X - .014, .778, d * (.4 + i * .05), .03, .085 - i * .004, .03);
+  for (let i = 0; i < 4; i++) put(chrome, new THREE.TorusGeometry(.058, .0095, 8, 28).rotateY(Math.PI / 2), { x: X - .012, y: .925, z: (i - 1.5) * .086 });
+  box(red, X - .008, .925, -.62, .02, .035, .05); box(chrome, X - .008, .925, -.555, .02, .035, .055);
+  box(plate, X - .012, .625, 0, .025, .13, .5); box(blue, X - .016, .625, -.23, .025, .13, .04);
+  put(black, loft([[-2.53, .74, .28, .43], [-2.51, .85, .24, .47], [-2.2, .88, .22, .47]], 20, 6)); for (const z of [-.3, -.1, .1, .3]) box(black, -2.51, .31, z, .08, .12, .018);
+  const pipe = new THREE.CylinderGeometry(.5, .5, 1, 28).rotateZ(Math.PI / 2); for (const z of [-.62, .62]) { put(chrome, pipe, { x: -2.52, y: .35, z, sx: .12, sy: .135, sz: .225 }); put(rubber, pipe, { x: -2.525, y: .35, z, sx: .12, sy: .1, sz: .185 }); }
+  // 車頭：黑色大水箱罩與頭燈；黑色後視鏡
+  put(black, loft([[2.3, .5, .26, .56], [2.5, .47, .27, .57], [2.525, .4, .3, .53]], 20, 5)); for (const d of [-1, 1]) { put(lamp, BOX, { x: 2.27, y: .67, z: d * .66, ry: d * .5, sx: .2, sy: .05, sz: .26 }); put(black, BALL, { x: .74, y: 1.0, z: d * 1.0, sx: .2, sy: .14, sz: .22 }); box(black, .78, .95, d * .9, .05, .03, .14); }
+  // 方向燈：左 -1、右 1，尾燈外側、後視鏡、車頭各一
+  const blink = Object.fromEntries([-1, 1].map(d => { const m = std({ color: 0x5a2a06, toneMapped: false, emissive: 0xff8a00, emissiveIntensity: 0, roughness: .3 }); box(m, X - .014, .775, d * .755, .03, .07, .05); box(m, .66, .99, d * 1.02, .03, .025, .14); put(m, BOX, { x: 2.31, y: .62, z: d * .62, ry: d * .5, sx: .1, sy: .025, sz: .22 }); return [d, m]; }));
+  for (const [m, g] of parts) car.add(g.mesh(m, true, false));
+  return { car, tail, plate, blink };
 }
 
 // ---- 招牌：一段街一張貼圖，前半直式（面向來車）、後半橫式（店面上方）----

@@ -239,6 +239,7 @@ const across = (p, [x, y, a, b]) => Math.abs((p[0] - x) * a + (p[1] - y) * b) <=
 // p 點（屬於里程 s）是不是壓到別的路：路線其他段落的車道，或側向道路。人行道要讓開
 export const onOther = (trip, p, s) => around(trip.roads, p, o => { if (Math.abs(o[6] - s) < 40) return false; const v = across(p, o); return v > o[7] + .2 && v < o[8] - .2; });
 // p 點在路線其他段落的範圍內（含對向與人行道）
+const onOtherLanes = (trip, p, s) => around(trip.roads, p, o => { if (!(Math.abs(o[6] - s) > 40)) return false; const v = across(p, o); return v > o[7] + .2 && v < o[8] - .2; });   // 只算那一段的同向車道
 const onOtherLeg = (trip, p, s) => around(trip.roads, p, o => { if (!(Math.abs(o[6] - s) > 40)) return false; const v = across(p, o); return v > o[4] && v < o[5]; });
 // p 點離示範車會走的軌跡不到 r 公尺
 export const nearTrack = (trip, p, r) => around(trip.track, p, o => Math.hypot(o[0] - p[0], o[1] - p[1]) < r);
@@ -420,19 +421,78 @@ export function signalAt(trip, s) {
   for (const q of [spanAt(trip, s), spanAt(trip, s + 20)]) { const c = q.change; if (c && s > c.s - 20 && s < c.s + c.len) return Math.sign(q.lane - c.from); }
   return 0;
 }
-// ---- 對向來車（裝飾）----
-// cars：[{ lane, at }]，at 是里程，往小的方向開。只在示範車的這段直路和下一段出現；下一段的車停在路口等，不跟著路線轉彎
+// ---- 路上的人車（裝飾）：什麼時候、從哪裡出現都是隨機的 ----
+// 離場後隔多久再出現：指數分布，常常接連幾個，偶爾很久沒有。c.at：null 是剛開始，Infinity 是離場等待中
+const AWAY = { p: [0, 0], d: [1, 0], show: false }, leave = (c, rnd, mean) => { c.at = Infinity; c.wait = -Math.log(1 - rnd()) * mean; return AWAY; };
+const gone = c => c.at == null || c.at === Infinity;
+const bendsOf = trip => trip.bends ??= trip.turns.filter(t => t.dir && sharp(t)).map(t => ({ s: t.s, stop: t.stop, end: (t.exit || t.s) + 30, b: (trip.crossAt(t.s)?.b ?? t.s + 14) + 8, back: Math.abs(t.angle) > 110 }));
+const legAt = (trip, x) => bendsOf(trip).filter(b => b.s <= x).length;
+
+// 對向來車。cars：[{ lane, at }]，at 是里程，往小的方向開。只在示範車的這段直路和下一段出現；下一段的車停在路口等，不跟著路線轉彎
 // 回傳每台車的位置、方向、要不要畫。擋在示範車軌跡上的一律不畫，所以不可能對撞
 export function stepTraffic(trip, cars, s, dt, rnd) {
-  const bends = trip.bends ??= trip.turns.filter(t => t.dir && sharp(t)).map(t => ({ s: t.s, b: (trip.crossAt(t.s)?.b ?? t.s + 14) + 8, back: Math.abs(t.angle) > 110 })), leg = x => bends.filter(b => b.s <= x).length, here = leg(s);
-  return cars.map((c, i) => {
-    if (c.at == null || c.at < s - 30 || c.at > s + 330) c.at = c.at == null ? s + 24 + i * 40 : s + 250 + rnd() * 70;
+  const bends = bendsOf(trip), here = legAt(trip, s);
+  return cars.map(c => {
+    if (c.wait > 0) { c.wait -= dt; return AWAY; }
+    if (!gone(c) && (c.at < s - 30 || c.at > s + 330)) return leave(c, rnd, 7);
+    if (gone(c)) { const first = c.at == null; if (first && rnd() < .4) return leave(c, rnd, 7); Object.assign(c, { at: first ? s + 20 + rnd() * 290 : s + 250 + rnd() * 70, lane: rnd() < .5 ? 0 : 1, v: 7 + rnd() * 5 }); }
     const stop = bends.findLast(b => b.s <= c.at)?.b ?? 2, front = Math.max(stop, ...cars.filter(o => o !== c && o.lane === c.lane && o.at != null && o.at < c.at).map(o => o.at + 9));
-    c.at = Math.max(front, c.at - (c.lane ? 8.4 : 10) * dt);
+    c.at = Math.max(front, c.at - (c.v ??= 9) * dt);
     const lat = q => -(q.opp === 'median' ? MEDIAN : 0) - (Math.min(c.lane, q.n - 1) + .5) * LW, q = spanAt(trip, c.at), was = q.prev && q.prev.opp !== 'none' ? q.prev : q;
-    const mine = leg(c.at), p = trip.path.pt(c.at, mix(lat(was), lat(q), q.ease ? ease((c.at - q.s) / q.ease) : 1)), d = trip.path.dir(c.at);
+    const mine = legAt(trip, c.at), p = trip.path.pt(c.at, mix(lat(was), lat(q), q.ease ? ease((c.at - q.s) / q.ease) : 1)), d = trip.path.dir(c.at);
     const show = c.at > 2 && c.at < trip.length - 2 && (mine === here || mine === here + 1 && !bends[here].back) && q.opp !== 'none' && sidewalk(q) > 3 && formAt(trip, c.at).form !== 'tunnel' && !trip.islands.some(o => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) < o.r + 14) && ![-1.8, 0, 1.8].some(k => { const at = [p[0] + d[0] * k, p[1] + d[1] * k]; return nearTrack(trip, at, 2.3) || onOtherLeg(trip, at, c.at); });
     return { p, d, show };
+  });
+}
+
+// 同向車。cars：[{ at }]，v：示範車車速。只走示範車不走的車道；要轉彎的路口停在停止線前（不知道別的車要去哪，所以不跟著轉）
+// 示範車要換到它的車道、或前面只剩一條車道時，前面的加速、後面的減速讓開；沒有別條車道可走時，沿著示範車的軌跡開在前面
+// c.y：離 OSM 線多遠（往右為正）。橫向 0 會隨路寬移動，不能直接記橫向位置
+export function stepFlow(trip, cars, s, v, dt, rnd) {
+  const { path } = trip, bends = bendsOf(trip), here = legAt(trip, s), track = x => carLat(trip, x) + path.shift(x);
+  const halts = trip.halts ??= [...bends.map(b => b.stop), ...trip.islands.map(o => trip.crossAt(o.a)?.a ?? o.a - 6), trip.length + 45].map(h => { const g = spanAt(trip, h - 1).change; return g && g.s + g.len > h - 9 ? g.s - 2 : h; }).sort((a, b) => a - b);   // 示範車在停止線前才切過好幾線時，停更後面；路面只鋪到終點後 80 公尺
+  const lanes = x => { const q = spanAt(trip, x), me = track(x), out = []; if (!q.roundabout) for (let i = 1; i <= (q.island || q.n); i++) { const y = laneLat(q, i, x) + path.shift(x); if (!q.bus?.includes(i) && Math.abs(y - me) > 2.4 && (q.island || lineAt(q, i, x) - lineAt(q, i - 1, x) > 2.6)) out.push(y); } return out; };
+  const me = carPoint(trip, s), nose = carPoint(trip, s + 1), l = Math.hypot(nose[0] - me[0], nose[1] - me[1]) || 1, u = [(nose[0] - me[0]) / l, (nose[1] - me[1]) / l];
+  return cars.map(c => {
+    if (c.wait > 0) { c.wait -= dt; return AWAY; }
+    if (!gone(c) && (c.at < s - 36 || c.at > s + 340)) return leave(c, rnd, 9);
+    if (gone(c)) {                                          // 從後方追上來，或出現在遠處
+      const first = c.at == null, behind = !first && rnd() < .5, at = first ? s + 25 + rnd() * 250 : behind ? s - 34 : s + 250 + rnd() * 70, free = lanes(at);
+      if (first && rnd() < .5 || !free.length || at < 5 || at > trip.length - 40 || bends.some(b => at > b.stop - 4 && at < b.end) || cars.some(o => o !== c && Math.abs(o.at - at) < 25)) return leave(c, rnd, first ? 9 : 3);
+      Object.assign(c, { at, y: free[Math.floor(rnd() * free.length)], v: behind ? 12 + rnd() * 4 : 6.5 + rnd() * 5, lean: 0 }); c.now = c.v;
+    }
+    const halt = halts.find(h => h > c.at) ?? Infinity, bend = bends.find(b => c.at > b.stop && c.at < b.end), gap = c.at - s, x = Math.min(c.at + (Math.abs(gap) < 12 ? 4 : 22), halt - 1), free = bend ? [] : lanes(x), cross = trip.crossAt(c.at), w = rightAt(spanAt(trip, c.at), c.at), edge = path.shift(c.at);
+    const same = free.filter(y => (y > track(x)) === (c.y > track(c.at))), goal = free.length ? (same.length ? same : free).reduce((m, y) => Math.abs(y - c.y) < Math.abs(m - c.y) ? y : m) : track(c.at);   // 盡量留在示範車的同一側
+    const to = !free.length ? goal : clamp(goal, edge + 1.7, edge + w - 1.7); let want = c.v + (spanAt(trip, c.at).fast ? 8 : 0);
+    if (!bend && !lanes(Math.min(c.at + 75, halt - 1)).length || [0, 15, 30, 45, 60].some(k => { const y = track(s + k); return Math.min(Math.abs(c.y - y), Math.abs(to - y)) < 2.6; })) want = gap > 0 ? gap < 35 ? Math.max(want, v + (35 - gap) * .2) : want : gap > -22 ? Math.min(want, v - 1 - (22 + gap) * .15) : want;
+    if (bend) want = Math.max(Math.min(want, 6.5), gap < 45 ? v : 0); else if (free.length || Math.abs(c.y - track(c.at)) > .4) want = Math.min(want, Math.sqrt(5 * Math.max(0, halt - 3.5 - c.at)));
+    const lead = cars.filter(o => o !== c && !gone(o) && o.at > c.at && o.at < c.at + 60 && Math.min(Math.abs(o.y - c.y), Math.abs(o.y - to)) < 2.2).sort((a, b) => a.at - b.at)[0]; if (lead) want = Math.min(want, lead.now + (lead.at - c.at - 9) * .5);
+    c.now = Math.max(0, c.now + clamp(want - c.now, -6 * dt, 2.5 * dt)); const run = c.now * dt, turn = (cross ? .28 : .17) * run, side = clamp(to - c.y, -turn, turn);
+    if (run) c.lean = bend ? 0 : side / run; c.at += run; c.y = bend ? track(c.at) : c.y + side;
+    let p, d; const lat = c.y - path.shift(c.at), wide = rightAt(spanAt(trip, c.at), c.at);
+    if (!free.length && Math.abs(c.y - track(c.at)) < .4) { p = carPoint(trip, c.at); const n = carPoint(trip, c.at + 1), k = Math.hypot(n[0] - p[0], n[1] - p[1]) || 1; d = [(n[0] - p[0]) / k, (n[1] - p[1]) / k]; } else { p = path.pt(c.at, lat); d = path.dir(c.at); d = [d[0] + d[1] * c.lean, d[1] - d[0] * c.lean]; }
+    const o = [p[0] - me[0], p[1] - me[1]]; if (Math.abs(o[0] * u[0] + o[1] * u[1]) < 5.3 && Math.abs(o[0] * u[1] - o[1] * u[0]) < 2.1) return leave(c, rnd, 9);   // 最後防線：會碰到示範車就離場
+    const mine = legAt(trip, c.at);
+    return { p, d, show: (mine === here || mine === here - 1 && !bends[mine].back || mine === here + 1 && !bends[here].back) && (trip.crossAt(c.at) || lat > .5 && lat < wide - .5) && !onOtherLanes(trip, p, c.at) };
+  });
+}
+
+// 行人。人行道上離路緣 off 公尺處能不能走：示範車軌跡、匝道口、路線其他段落、隧道和小路都不行
+export function walkAt(trip, s, side, off) {
+  const q = spanAt(trip, s); if (s < 2 || s > trip.length - 2 || q.fast || q.roundabout || !(sidewalk(q) > 3) || formAt(trip, s).form === 'tunnel' || trip.ramps.some(r => r.side === side && s > r.a && s < r.b)) return null;
+  const at = x => trip.path.pt(s, side * ((side > 0 ? rightAt(q, s) : leftAt(q, s)) + x)), p = at(off);
+  return [p, at(.2)].some(o => nearTrack(trip, o, 1.9)) || onOtherLeg(trip, p, s) || trip.islands.some(o => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) < o.r + 14) ? null : p;
+}
+// walkers：[{ at }]。前面不能走就回頭；up 是腳下高度（人行道比路口高），step 是走過的距離，用來決定跨到哪一步
+export function stepWalkers(trip, walkers, s, dt, rnd) {
+  return walkers.map(w => {
+    if (w.wait > 0) { w.wait -= dt; return AWAY; }
+    if (!gone(w) && (w.at < s - 22 || w.at > s + 230)) return leave(w, rnd, 4);
+    if (gone(w)) { const first = w.at == null, at = first ? s + 6 + rnd() * 190 : s + 110 + rnd() * 90, side = rnd() < .5 ? 1 : -1, off = 1.8 + rnd() * 1.5; if (first && rnd() < .2 || !walkAt(trip, at, side, off)) return leave(w, rnd, first ? 4 : 1.5); Object.assign(w, { at, side, off, way: rnd() < .5 ? 1 : -1, v: .9 + rnd() * .8, step: rnd() * 2 }); }
+    const p = walkAt(trip, w.at, w.side, w.off), go = way => { const o = walkAt(trip, w.at + way, w.side, w.off); return o && p && Math.hypot(o[0] - p[0], o[1] - p[1]) < 1.8; }; if (!p) return leave(w, rnd, 4);
+    if (!go(w.way)) { if (!go(-w.way)) return leave(w, rnd, 4); w.way *= -1; }
+    w.at += w.way * w.v * dt; w.step += w.v * dt; const d = trip.path.dir(w.at);
+    return { p: walkAt(trip, w.at, w.side, w.off) ?? p, d: [d[0] * w.way, d[1] * w.way], up: trip.crossAt(w.at) ? .01 : .15, step: w.step, show: true };
   });
 }
 // 鏡頭：沿著示範車剛走過的軌跡跟在後面 back 公尺，轉彎時才不會退進路邊的房子。回傳鏡頭位置與看的方向

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, LABELS } from './lane.js';
 import { fetchRoute, landKind } from './services.js';
-import { allowedLanes, blocked, buildTrip, chase, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, lotAt, makePath, nearTrack, needReroute, onRoute, random, readFix, rightAt, signalAt, simSpeed, skip, spanAt, stepTraffic, sunAt } from './nav.js';
+import { allowedLanes, blocked, buildTrip, chase, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, lotAt, makePath, nearTrack, needReroute, onRoute, random, readFix, rightAt, signalAt, simSpeed, skip, spanAt, stepFlow, stepTraffic, stepWalkers, sunAt, walkAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
 const trips = Object.fromEntries(Object.entries(data).map(([k, d]) => [k, buildTrip(d, LABELS)]));
@@ -91,6 +91,24 @@ for (const [id, t] of Object.entries(trips)) {
   }
   if (t.length > 1500) assert(met > 0, id + ' 完全沒有對向車');
 }
+
+// 同向車與行人：隨機出現，不碰到示範車、彼此不重疊、不瞬移；行人只走在能走的地方，而且真的有在移動
+const flowSeen = [];
+for (const [id, t] of Object.entries(trips)) {
+  const cars = Array.from({ length: 4 }, () => ({ at: null })), people = Array.from({ length: 18 }, () => ({ at: null })), dice = random(7), dt = .2; let was = [], old = [], v = 0, walked = 0, shown = false;
+  for (let s = 0; s < Math.min(t.length - 1, 3000);) {
+    v += Math.max(-.6, Math.min(.4, simSpeed(t, s) - v)); s += v * dt; const me = carPoint(t, s), n = carPoint(t, s + 1), l = Math.hypot(n[0] - me[0], n[1] - me[1]) || 1, at = `${id} ${Math.round(s)}m`;
+    const now = stepFlow(t, cars, s, v, dt, dice), walk = stepWalkers(t, people, s, dt, dice), gap = (a, b) => Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]);
+    now.forEach((c, i) => {
+      if (!c.show) return; const x = [c.p[0] - me[0], c.p[1] - me[1]], along = Math.abs(x[0] * (n[0] - me[0]) + x[1] * (n[1] - me[1])) / l, side = Math.abs(x[0] * (n[1] - me[1]) - x[1] * (n[0] - me[0])) / l;
+      assert(along > 5.2 || side > 2, `${at} 同向車碰到示範車`); assert(!was[i]?.show || gap(c, was[i]) < 6, `${at} 同向車瞬移`); now.forEach((o, j) => assert(j <= i || !o.show || gap(c, o) > 2.4, `${at} 同向車重疊`));
+    });
+    walk.forEach((w, i) => { if (!w.show) return; assert(walkAt(t, people[i].at, people[i].side, people[i].off) || old[i]?.show, at + ' 行人走到不能走的地方'); assert(!nearTrack(t, w.p, 1.6), at + ' 行人在示範車的路上'); if (old[i]?.show) { const d = gap(w, old[i]); assert(d < 1, at + ' 行人瞬移'); walked += d; } });
+    if (now.some(c => c.show) !== shown) { shown = !shown; if (shown) flowSeen.push(s); } was = now; old = walk;
+  }
+  if (t.length > 1500) assert(walked > 300, id + ' 行人沒有在走');
+}
+const waits = flowSeen.slice(1).map((s, i) => s - flowSeen[i]).filter(d => d > 0); assert(waits.length > 5 && Math.max(...waits) > 2.5 * Math.min(...waits), '同向車出現的間隔不能固定');
 
 // 同一條路轉彎不說「進」；直行上匝道也要提示。復北地下道 → 濱江街 → 國道 1 號的實際情況
 const binjiang = buildTrip({ shape: [[121.5443, 25.0705], [121.5443, 25.0723], [121.5363, 25.0726], [121.5356, 25.0731], [121.5347, 25.0731], [121.5320, 25.0739]],

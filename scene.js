@@ -1,9 +1,9 @@
 // 3D 街景主體：天空與日夜光線、沿路線一段一段產生道路與街道、鏡頭與自動降畫質
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js';
-import { LW, ISLAND, MEDIAN, blocked, carPoint, chase, formAt, groundAt, laneLat, leftAt, lineAt, lotAt, nearTrack, onOther, onRamp, onRoute, plot, random, rightAt, sidewalk, signalAt, spanAt, stepTraffic, sunAt } from './nav.js';
+import { LW, ISLAND, MEDIAN, blocked, carPoint, chase, formAt, groundAt, laneLat, leftAt, lineAt, lotAt, nearTrack, onOther, onRamp, onRoute, plot, random, rightAt, sidewalk, signalAt, spanAt, stepFlow, stepTraffic, stepWalkers, sunAt } from './nav.js';
 import { canvas, makeMaterials } from './materials.js';
 import * as props from './props.js';
-import { Geo, Signs, UP, V, WHITE, block, buildLot, heroCar, post, vehicle } from './props.js';
+import { Geo, STRIDE, Signs, UP, V, WHITE, block, buildLot, contact, heroCar, person, post, vehicle } from './props.js';
 
 const CHUNK = 60, AHEAD = 300, BEHIND = 60;
 
@@ -31,7 +31,7 @@ function* buildChunk(trip, mats, index, night) {
   // 橫向位置可以是數字，或隨里程變化的函式（車道漸變處）；off：再往旁邊移 x 公尺
   const lat1 = (lat, s) => lat.call ? lat(s) : lat, pt = (s, lat) => path.pt(s, lat1(lat, s)), off = (lat, x) => lat.call ? s => lat(s) + x : lat + x;
   // 路邊的東西：會擋到示範車的就不放
-  const [tree, lamp, pole, furniture, person] = [['tree', 1.9], ['lamp', 1.7], ['pole', 1.7], ['furniture', 2.2], ['person', 1.7]].map(([k, r]) => (G, p, ...rest) => { if (!nearTrack(trip, [p[0], -p[2]], r)) props[k](G, p, ...rest); });
+  const [tree, lamp, pole, furniture] = [['tree', 1.9], ['lamp', 1.7], ['pole', 1.7], ['furniture', 2.2]].map(([k, r]) => (G, p, ...rest) => { if (!nearTrack(trip, [p[0], -p[2]], r)) props[k](G, p, ...rest); });
   // 示範車會壓到、或別的路經過的地方（路口轉角、圓環、路線自己交會）不鋪人行道和分隔島，改鋪柏油。lats：這條帶狀物的幾個橫向位置
   const offTrack = (a, b, lats) => { const x0 = Math.max(a, s0 - 4), x1 = Math.min(b, s1 + 4), out = []; if (x1 <= x0) return [[a, b]]; let from = a, hit = false; for (let s = x0, step; s < x1; s += step) { const d = path.dir(s), e = path.dir(s + 2), bent = d[0] * e[0] + d[1] * e[1] < .985, v = lats.map(l => lat1(l, s)); step = bent ? .5 : 2;   // 急彎外側掃過的範圍大，要查密一點
       const now = (bent ? v.concat(v.slice(1).map((x, i) => (x + v[i]) / 2)) : v).some(l => { const p = pt(s, l); return nearTrack(trip, p, 1.6) || onOther(trip, p, s); }); if (now && !hit) { if (s - from > .5) out.push([from, s]); hit = true; } if (now) from = Math.min(b, s + step); else hit = false; if (now) strip(G.asphalt, s, Math.min(b, s + step), lats[0], lats.at(-1), -.008); } if (b - from > .5) out.push([from, b]); return out; };
@@ -136,7 +136,7 @@ function* buildChunk(trip, mats, index, night) {
           strip(G.paving, a, b, at(.18), d > 0 ? s => Math.max(lat1(w, s), q.width) + sw : s => Math.min(lat1(L, s), -q.leftWidth) - sw, .15, WHITE, 4); strip(G.plain, a, b, e, at(.18), .15, KERB); kerb(a, b, e, .15);
           edgeShade(a, b, e, -d * .7, .008); strip(G.wall, a, b, e, at(-.13), .004, [.72, .71, .68], 3);          // 側溝與路緣陰影
           for (let s = Math.ceil(a / 14) * 14 + 9; s < b - 3; s += 14) if (own(s)) for (let i = 0; i < 6; i++) spot(G.plain, s + i * .11, at(-.2), .3, .06, undefined, .012, [.06, .06, .065]);          // 排水孔
-          if (wide) { strip(G.plain, a, b, at(2.3), at(2.62), .154, [.62, .43, .1]); for (let s = Math.ceil(a / 13) * 13 + 3; s < b - 4; s += 13) if (own(s) && rnd() < .42) person(G, V(pt(s, at(1.9 + rnd() * 1.4)), .15), ry(s) + (rnd() < .5 ? 0 : Math.PI) + rnd() * .3, rnd); }          // 導盲磚與行人
+          if (wide) strip(G.plain, a, b, at(2.3), at(2.62), .154, [.62, .43, .1]);          // 導盲磚
           if (wide && !open) for (let s = Math.ceil(a / 15) * 15 + 6; s < b - 7; s += 15) if (own(s) && rnd() < .85) { const p = V(pt(s, at(.95)), .15); tree(G, p, species(s), .66 + rnd() * .24, rnd); spot(G.grass, s - .55, at(.95), 1.1, 1.1, [0, 0, .3, .3], .158, [.7, .62, .5]); }
           // 路燈（大路）或電線桿（小路）
           if (wide) { for (let s = Math.ceil(a / 26) * 26 + (d > 0 ? 0 : 13); s < b; s += 26) if (own(s) && clear(s)) lamp(G, V(pt(s, at(.5)), .15), side(s, at(.5)), night); }
@@ -290,7 +290,7 @@ export function createScene(cv) {
   const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   let level = navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.height) < 900 ? 1 : 0;   // 畫質：0 電腦、1 手機、2 省略後製並降解析度、3 不算陰影
-  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(58, 1, .3, 900), mats = makeMaterials(renderer, level ? 1.5 : 2), post = makePost(renderer), chunks = new Map(), { car, paint, tail, plate, blink } = heroCar();
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(58, 1, .3, 900), mats = makeMaterials(renderer, level ? 1.5 : 2), post = makePost(renderer), chunks = new Map(), { car, tail, plate, blink } = heroCar();
   scene.add(car); scene.fog = new THREE.Fog(0xb7cbdc, 90, 430);
   const U = Object.fromEntries(['top', 'low', 'ground', 'sunCol', 'cloudHi', 'cloudLo'].map(k => [k, { value: new THREE.Color() }])); Object.assign(U, { sunDir: { value: new THREE.Vector3(0, 1, 0) }, disc: { value: 0 }, cloud: { value: 0 } });
   const sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 20), new THREE.ShaderMaterial({ ...SKY, uniforms: U, side: THREE.BackSide, depthWrite: false })); sky.renderOrder = -2;
@@ -302,16 +302,22 @@ export function createScene(cv) {
   const flat = (w, l, m) => { const o = new THREE.Mesh(new THREE.PlaneGeometry(l, w).rotateX(-Math.PI / 2), m); car.add(o); return o; }, glow = c => new THREE.MeshBasicMaterial({ map: mats.pool.map, color: c, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false });
   const under = flat(3, 5.9, new THREE.MeshBasicMaterial({ map: mats.pool.map, color: 0x000000, transparent: true, depthWrite: false, opacity: .8 })); under.position.y = .045; under.renderOrder = 3;       // 車底陰影
   const beams = [-.62, .62].map(z => { const o = flat(4.6, 20, glow(0x5c5644)); o.position.set(14.5, .06, z * 1.5); return o; }), rear = flat(3, 3.6, glow(0x4a0803)); rear.position.set(-3.4, .05, 0); for (const o of [...beams, rear]) o.renderOrder = 3;
-  const flares = [-1, 1].flatMap(d => [[-2.5, .7, .84], [.55, .98, 1.02]].map(([x, y, z]) => { const o = new THREE.Sprite(new THREE.SpriteMaterial({ map: mats.pool.map, color: 0xff8a00, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false })); o.position.set(x, y, z * d); o.scale.setScalar(x < 0 ? 1.1 : .6); o.userData.side = d; car.add(o); return o; }));   // 方向燈光暈
+  const flares = [-1, 1].flatMap(d => [[-2.6, .78, .76], [.62, .99, 1.06]].map(([x, y, z]) => { const o = new THREE.Sprite(new THREE.SpriteMaterial({ map: mats.pool.map, color: 0xff8a00, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false })); o.position.set(x, y, z * d); o.scale.setScalar(x < 0 ? 1.1 : .6); o.userData.side = d; car.add(o); return o; }));   // 方向燈光暈
 
   let pending = null; const shadowAt = new THREE.Vector3(1e9, 0, 0);
   const quality = () => { const still = level > 0; car.traverse(o => { if (o.userData.solid ??= o.castShadow) o.castShadow = !still; }); renderer.shadowMap.autoUpdate = !still; sun.castShadow = level < 3; shadowAt.x = 1e9; const size = level > 1 ? 1024 : 2048; if (sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); sun.shadow.map = null; } };
-  // 對向來車：只在分隔島或中央線的另一側，純粹是裝飾
-  const traffic = Array.from({ length: 7 }, (_, i) => ({ lane: i % 2, group: new THREE.Group(), at: null })), dice = random(99);
-  const makeTraffic = () => traffic.forEach((c, i) => { c.group.traverse(o => o.geometry?.dispose()); c.group.clear(); const G = Object.fromEntries(['gloss', 'plain', 'steel', 'light', 'shade'].map(k => [k, new Geo()])); vehicle(G, [0, 0, 0], 0, random(i * 53 + 5), night); for (const [k, g] of Object.entries(G)) if (g.i.length) c.group.add(g.mesh(mats[k], k === 'gloss' && level === 0, k !== 'light' && k !== 'shade')); scene.add(c.group); });
+  // 對向車、同向車、行人：純粹是裝飾，隨機出現，每次都不一樣
+  const extra = n => Array.from({ length: n }, () => ({ group: new THREE.Group(), at: null })), traffic = extra(7), flow = extra(4), walkers = extra(level ? 16 : 28), actors = [...traffic, ...flow, ...walkers];
+  const makeTraffic = () => [...traffic, ...flow].forEach((c, i) => { c.group.traverse(o => o.geometry?.dispose()); c.group.clear(); const G = Object.fromEntries(['gloss', 'plain', 'steel', 'light', 'shade'].map(k => [k, new Geo()])); vehicle(G, [0, 0, 0], 0, random(i * 53 + 5), night); for (const [k, g] of Object.entries(G)) if (g.i.length) c.group.add(g.mesh(mats[k], k === 'gloss' && level === 0, k !== 'light' && k !== 'shade')); scene.add(c.group); });
+  // 行人的一步分成 16 個姿勢，走路時輪流換；8 種長相，用到才產生
+  const looks = Array.from({ length: 8 }, () => []), pose = (look, k) => looks[look][k] ??= (() => { const G = { plain: new Geo(), shade: new Geo() }; person(G, [0, 0, 0], 0, random(look * 37 + 11), k / 16); return G.plain.mesh(mats.plain).geometry; })();
+  const feet = new Geo(); contact({ shade: feet }, [0, 0, 0], .42, .32); const foot = feet.mesh(mats.shade).geometry;
+  walkers.forEach((w, i) => { w.look = i % 8; w.body = new THREE.Mesh(pose(w.look, 0), mats.plain); w.body.castShadow = level === 0; w.body.receiveShadow = true; w.group.add(w.body, new THREE.Mesh(foot, mats.shade)); w.group.visible = false; scene.add(w.group); });
   let lastS = 0;
-  const drive = (s, dt) => { if (Math.abs(s - lastS) > 60) for (const c of traffic) c.at = null; lastS = s;
-    stepTraffic(trip, traffic, s, dt, dice).forEach(({ p, d, show }, i) => { const { group } = traffic[i]; group.visible = show; if (show) { group.position.set(p[0], .01, -p[1]); group.rotation.y = Math.atan2(d[1], d[0]) + Math.PI; } });
+  const drive = (s, dt) => {
+    const jump = Math.abs(s - lastS) > 60, v = dt && !jump ? Math.max(0, (s - lastS) / dt) : 0; if (jump) for (const c of actors) c.at = null; lastS = s;
+    const place = (list, back) => ({ p, d, show, up = .01, step }, i) => { const c = list[i]; c.group.visible = show; if (!show) return; c.group.position.set(p[0], up, -p[1]); c.group.rotation.y = Math.atan2(d[1], d[0]) + back; if (c.body) c.body.geometry = pose(c.look, Math.floor(step / STRIDE * 16) % 16); };
+    stepTraffic(trip, traffic, s, dt, Math.random).forEach(place(traffic, Math.PI)); stepFlow(trip, flow, s, v, dt, Math.random).forEach(place(flow, 0)); stepWalkers(trip, walkers, s, dt, Math.random).forEach(place(walkers, 0));
   };
   let trip = null, slow = 0, seen = 0, prev = 0, night = false, envMap = null; const sunDir = new THREE.Vector3(0, 1, 0);
   const drop = (k, g) => { scene.remove(g); g.traverse(o => { o.geometry?.dispose(); if (o.material?.map?.isCanvasTexture && !Object.values(mats).includes(o.material)) { o.material.map.dispose(); o.material.dispose(); } }); chunks.delete(k); };
@@ -319,7 +325,7 @@ export function createScene(cv) {
   const api = {
     renderer, chunks, get level() { return level; },
     resize() { const b = cv.getBoundingClientRect(); if (!b.width || !b.height) return; renderer.setPixelRatio(Math.min([2, 2, 1.25, 1][level], devicePixelRatio || 1)); renderer.setSize(b.width, b.height, false); post?.size(cv.width, cv.height); camera.aspect = b.width / Math.max(1, b.height); camera.fov = camera.aspect < 1 ? 62 : 48; camera.updateProjectionMatrix(); },
-    load(t) { clear(); trip = t; for (const c of traffic) c.at = null; },
+    load(t) { clear(); trip = t; for (const c of actors) c.at = null; },
     // mode：auto 依現在時間與地點、day、night。回傳實際用的是不是夜晚
     light(mode, { lon, lat }) {
       const now = sunAt(Date.now(), lon, lat); night = mode === 'night' || mode === 'auto' && now.alt < 1;
@@ -335,7 +341,7 @@ export function createScene(cv) {
       envScene.children[2].visible = night; post?.look(night); mats.asphalt.roughness = night ? .62 : 1; mats.pool.visible = night; tail.emissiveIntensity = night ? 1.5 : .6; plate.emissiveIntensity = night ? .5 : .05; under.material.opacity = night ? .55 : .8; for (const o of [...beams, rear]) o.visible = night;
       makeTraffic(); clear(); return night;
     },
-    // 畫出里程 s 的畫面；sure = false 時車子變灰，代表車道是推估的
+    // 畫出里程 s 的畫面；sure = false 時路上的綠線變黃，代表車道是推估的
     render(s, sure = true, moving = false) {
       if (!trip || !cv.clientWidth) return;
       const first = Math.floor((s - BEHIND) / CHUNK), last = Math.floor(Math.min(s + AHEAD, trip.length + 70) / CHUNK);
@@ -350,7 +356,7 @@ export function createScene(cv) {
       }
       for (const [k, g] of chunks) if (g.guide) g.guide.visible = k * CHUNK < s + 150;     // 折返路線的回程綠線先不顯示
       const p = carPoint(trip, s), a = carPoint(trip, s - 1), b = carPoint(trip, s + 1);
-      car.position.set(p[0], 0, -p[1]); car.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); paint.color.set(sure ? 0xb3260f : 0x7d8288);
+      car.position.set(p[0], 0, -p[1]); car.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); mats.guide.map = mats.guide.userData.maps[sure ? 0 : 1];
       const turn = sure ? signalAt(trip, s) : 0, lit = !moving || performance.now() % 720 < 400; for (const d of [-1, 1]) blink[d].emissiveIntensity = turn === d && lit ? 2.6 : 0; for (const o of flares) o.visible = turn === o.userData.side && lit;
       const { eye, look } = chase(trip, s, camera.aspect < 1 ? 14.5 : 12.5), f = Math.hypot(look[0] - eye[0], look[1] - eye[1]) || 1, u = [(look[0] - eye[0]) / f, (look[1] - eye[1]) / f];   // 鏡頭在車後上方，看得到車道兩側和前方路況
       camera.position.set(eye[0], 5.2, -eye[1]); camera.lookAt(eye[0] + u[0] * 30, 1.6, -eye[1] - u[1] * 30);

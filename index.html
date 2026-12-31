@@ -85,7 +85,7 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
 </main>
 <section id="panel">
   <h1 class="search">輸入目的地，開始測試</h1>
-  <p id="status" role="status">紅色車是示範車，代表該走的車道，不是你的位置。</p>
+  <p id="status" role="status">灰色奧迪是示範車，代表該走的車道，不是你的位置。路上的線是黃色時，車道數是推估。</p>
   <form id="find" class="search">
     <input type="search" id="from" placeholder="起點：目前位置" aria-label="起點，空白代表目前位置" autocomplete="off">
     <div class="bar"><input type="search" id="to" placeholder="目的地：地址或地標" aria-label="目的地" autocomplete="off" required><button class="go" id="plan">規劃</button></div>
@@ -176,7 +176,7 @@ $('find').onsubmit = e => { e.preventDefault(); busy(async () => {
 }); };
 PRESETS.forEach((p, i) => $('preset').add(new Option(p.name, i)));
 $('preset').onchange = e => { const p = PRESETS[e.target.value]; e.target.value = ''; if (p) busy(() => go(p.from, p.to)); };
-$('again').onclick = () => { stop(); view('search'); toPanel(); status('紅色車是示範車，代表該走的車道，不是你的位置。'); };
+$('again').onclick = () => { stop(); view('search'); toPanel(); status('灰色奧迪是示範車，代表該走的車道，不是你的位置。路上的線是黃色時，車道數是推估。'); };
 
 // ---- 提示 ----
 const text = (el, t) => { if (el.textContent !== t) el.textContent = t; };

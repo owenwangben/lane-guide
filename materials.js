@@ -179,11 +179,10 @@ function decals() {
 }
 
 // 示範路線：兩側亮線、中間淡色，加上前進箭頭，不蓋住路面質感
-function guide() {
-  const c = canvas(128, 256), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 128, 0); [[0, .74], [.045, .74], [.07, .11], [.5, .03], [.93, .11], [.955, .74], [1, .74]].forEach(([p, a]) => g.addColorStop(p, `rgba(40,240,165,${a})`)); x.fillStyle = g; x.fillRect(0, 0, 128, 256);
-  x.strokeStyle = 'rgba(200,255,232,.72)'; x.lineWidth = 12; x.lineJoin = 'round'; x.beginPath(); x.moveTo(36, 150); x.lineTo(64, 108); x.lineTo(92, 150); x.stroke();
-  const t = new THREE.CanvasTexture(c); t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
-  return new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+function guide(rgb, tip) {
+  const c = canvas(128, 256), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 128, 0); [[0, .74], [.045, .74], [.07, .11], [.5, .03], [.93, .11], [.955, .74], [1, .74]].forEach(([p, a]) => g.addColorStop(p, `rgba(${rgb},${a})`)); x.fillStyle = g; x.fillRect(0, 0, 128, 256);
+  x.strokeStyle = `rgba(${tip},.72)`; x.lineWidth = 12; x.lineJoin = 'round'; x.beginPath(); x.moveTo(36, 150); x.lineTo(64, 108); x.lineTo(92, 150); x.stroke();
+  const t = new THREE.CanvasTexture(c); t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }
 // 接觸陰影：左半是圓形（樹、車、人的腳下），右半是線性（牆腳、路緣）
 function contact() {
@@ -216,13 +215,14 @@ export function makeMaterials(renderer, scale) {
     sheet: surface(256, 256, 3, (put, X) => { put(0, 0, 256, 256, { c: '#dfe2e3', r: .42, m: .45 }); for (let i = 0; i < 256; i += 16) { put(i, 0, 5, 256, { c: '#c3c8ca', r: .45, m: .5, z: .55 }); } grain(X[0], SOFT, .16, 'multiply'); }),
     grass: surface(256, 256, 1.2, (put, X) => { put(0, 0, 256, 256, { c: '#6f8a48', r: .95, z: .5 }); grain(X[0], FINE, .6); grain(X[0], SOFT, .3, 'multiply'); grain(X[2], FINE, .9); }),
     shop: surface(1024, 512, 1.2, shopfronts, { glow: [.3, 1.7] }),
-    leaf: foliage(), poster: posters(), decal: decals(), guide: guide(), pool: pool(), shade: contact(),
+    leaf: foliage(), poster: posters(), decal: decals(), guide: new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }), pool: pool(), shade: contact(),
     plain: flat({ roughness: .72, metalness: .04 }), gloss: flat({ roughness: .24, metalness: .35 }), steel: flat({ roughness: .24, metalness: .95 }),
     paint: flat({ roughness: .6, map: worn(), alphaTest: .5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     puddle: new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: .03, metalness: .15, transparent: true, opacity: .72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     water: new THREE.MeshStandardMaterial({ color: 0x35525a, roughness: .08, metalness: .2 }),
     light: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
   };
+  M.guide.userData.maps = [guide('40,240,165', '200,255,232'), guide('255,176,32', '255,236,190')]; M.guide.map = M.guide.userData.maps[0];   // 綠：有車道資料；黃：推估
   FACADES.forEach((f, i) => { M['facade' + i] = surface(512, 512, [1.6, 1, 1.2, 1.6, 1.6, 1.4, 1.6][i], f, { glow: [0, 1.5] }); });
   return M;
 }
