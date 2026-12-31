@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, LABELS } from './lane.js';
-import { landKind } from './services.js';
+import { fetchRoute, landKind } from './services.js';
 import { allowedLanes, blocked, buildTrip, chase, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, lotAt, makePath, nearTrack, needReroute, onRoute, random, readFix, rightAt, signalAt, simSpeed, skip, spanAt, stepTraffic, sunAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
@@ -97,6 +97,12 @@ const binjiang = buildTrip({ shape: [[121.5443, 25.0705], [121.5443, 25.0723], [
   edges: [['復北地下道'], ['濱江街'], ['濱江街'], ['濱江街'], ['圓山交流道']].map((names, i) => ({ ...edge, names, way_id: 90 + i, begin_shape_index: i, end_shape_index: i + 1, use: i === 4 ? 'ramp' : 'road' })),
   maneuvers: [{ type: 1, i: 0, name: '' }, { type: 15, i: 1, name: '濱江街' }, { type: 15, i: 3, name: '濱江街' }, { type: 17, i: 4, name: '國道1號' }] }), bend3 = binjiang.events.map(e => e.text);
 assert.equal(bend3.filter(t => t.includes('左轉進濱江街')).length, 1, '濱江街只能轉進一次：' + bend3); assert(bend3.some(t => t.includes('左轉，繼續走濱江街'))); assert(bend3.some(t => t.includes('上匝道，往國道1號'))); assert.equal(binjiang.crosses.filter(c => c.name === '濱江街').length, 1, '濱江街的路名牌只立一次');
+
+// 轉彎路名：後面會換段名時，中文路名只在 begin_street_names；真的沒有路名就留空白，不拿後面的路來充數
+const online = globalThis.fetch, m4 = [[['忠孝東路四段', '5', '台5線'], ['5', '台5線']], [undefined, ['濱江街']], [['天祥街二段', '苗1'], ['苗1']], [undefined, undefined]];
+globalThis.fetch = async url => Response.json(url.endsWith('/route') ? { trip: { legs: [{ shape: '', maneuvers: m4.map(([begin_street_names, street_names]) => ({ type: 15, begin_shape_index: 0, begin_street_names, street_names })) }] } } : { edges: [] });
+assert.deepEqual((await fetchRoute({}, {})).maneuvers.map(m => m.name), ['忠孝東路四段', '濱江街', '天祥街二段', '']); globalThis.fetch = online;
+assert(says('g0', /左轉進忠孝東路四段/)); assert(says('g1', /左轉進南大路/));
 
 // GPS
 const t = trips.p0, path = makePath(LINE), [lon, lat] = LINE[30], fix = { longitude: lon, latitude: lat + 10 / 111195, accuracy: 8, heading: 85, speed: 10 };

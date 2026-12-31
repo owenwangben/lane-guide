@@ -49,7 +49,8 @@ export async function fetchRoute(from, to) {
   const { trip } = await get(VALHALLA + 'route', JSON.stringify({ locations: [from, to].map(({ lon, lat, heading }) => ({ lon, lat, ...heading != null && { heading: (Math.round(heading) % 360 + 360) % 360, heading_tolerance: 60 } })), costing: 'auto' }));
   const { shape, maneuvers } = trip.legs[0];
   const { edges } = await get(VALHALLA + 'trace_attributes', JSON.stringify({ encoded_polyline: shape, costing: 'auto', shape_match: 'edge_walk', filters: { attributes: ATTRS, action: 'include' } }));
-  return { shape: decode(shape), edges, maneuvers: maneuvers.map(m => ({ type: m.type, i: m.begin_shape_index, name: m.street_names?.find(n => /[一-鿿]/.test(n) && !/^[台臺]\d/.test(n)) ?? '' })) };
+  // 轉進的路後面會換段名時，street_names 只剩整段共用的編號（5、台5線），剛轉進去的路名在 begin_street_names
+  return { shape: decode(shape), edges, maneuvers: maneuvers.map(m => ({ type: m.type, i: m.begin_shape_index, name: [...m.begin_street_names ?? [], ...m.street_names ?? []].find(n => /[一-鿿]/.test(n) && !/^[台臺]\d/.test(n)) ?? '' })) };
 }
 
 // 國土利用現況圖（國土測繪中心，免申請）：圖磚顏色 → farm 農地、forest 樹林、water 水面與魚塭、built 建地與公共建築、open 道路、公園與其他
