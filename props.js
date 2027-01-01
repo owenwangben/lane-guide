@@ -1,6 +1,6 @@
 // 幾何工具與街上的東西：房子、樹、車、路燈、電線桿、招牌。全部寫進 Geo，同材質合併成一個網格以減少繪製次數
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js';
-import { canvas } from './materials.js';
+import { canvas, reflectStreet } from './materials.js';
 import { random } from './nav.js';
 
 export const V = (p, h = 0) => [p[0], h, -p[1]];          // 平面座標（東、北）→ three.js（x、上、-北）
@@ -137,10 +137,11 @@ function skin(x0, x1, n, row, { both, caps } = {}) {
 const mirror = half => [...half, ...half.slice(0, -1).reverse().map(([z, y]) => [-z, y])];   // 半邊輪廓（底 → 車頂中央）接成一圈
 export function heroCar() {
   const car = new THREE.Group(), std = o => new THREE.MeshStandardMaterial(o), two = { side: THREE.DoubleSide };
-  const paint = new THREE.MeshPhysicalMaterial({ color: 0x5c5c55, metalness: .35, roughness: .32, clearcoat: 1, clearcoatRoughness: .04, ...two }), glass = new THREE.MeshPhysicalMaterial({ color: 0x07090b, roughness: .04, metalness: .15, clearcoat: 1, clearcoatRoughness: .02, ...two });
+  const paint = new THREE.MeshPhysicalMaterial({ color: 0x4a4a45, metalness: .5, roughness: .36, clearcoat: 1, clearcoatRoughness: .04, ...two }), glass = new THREE.MeshPhysicalMaterial({ color: 0x07090b, roughness: .04, metalness: .15, clearcoat: 1, clearcoatRoughness: .02, ...two });
   const black = std({ color: 0x0b0b0c, roughness: .38, metalness: .2, ...two }), chrome = std({ color: 0xe4e7ea, metalness: 1, roughness: .14 }), rubber = std({ color: 0x101011, roughness: .92 }), alloy = std({ color: 0x8d9095, metalness: .9, roughness: .28 });
   const tail = std({ color: 0x5c0505, toneMapped: false, emissive: 0xff0a06, emissiveIntensity: .9, roughness: .25 }), plate = std({ color: 0xf2f2ee, roughness: .5, emissive: 0xffffff, emissiveIntensity: .05 }), blue = std({ color: 0x1746a8, roughness: .5 }), red = std({ color: 0xc4100c, roughness: .4 }), lamp = std({ color: 0xf4f6f8, roughness: .15, emissive: 0xffffff, emissiveIntensity: .25 });
-  const parts = new Map(), put = (m, g, o = {}) => { if (!parts.has(m)) parts.set(m, new Geo()); parts.get(m).add(g, { x: 0, y: 0, z: 0, ...o }, WHITE); }, box = (m, x, y, z, sx, sy, sz) => put(m, BOX, { x, y, z, sx, sy, sz });   // 同材質合併，減少繪製次數
+  reflectStreet(paint, .09, 1.5); reflectStreet(glass, .2, 0);
+  const X0 = -2.505, parts = new Map(), put = (m, g, o = {}) => { if (!parts.has(m)) parts.set(m, new Geo()); parts.get(m).add(g, { x: 0, y: 0, z: 0, ...o }, WHITE); }, box = (m, x, y, z, sx, sy, sz) => put(m, BOX, { x, y, z, sx, sy, sz });   // 同材質合併，減少繪製次數
   // 車身：寬度在前後輪上方鼓起，車尾上緣翹起
   const W = curve([[-2.5, .8], [-2.4, .9], [-2.05, .945], [-1.45, .965], [-.6, .915], [.5, .915], [1.45, .955], [2.05, .9], [2.35, .76], [2.5, .56]]), low = curve([[-2.5, .44], [-2.3, .32], [-1.9, .22], [1.9, .2], [2.3, .22], [2.5, .3]]), side = curve([[-2.5, .9], [-2.3, .95], [-1.45, .945], [0, .9], [1.4, .87], [2, .78], [2.5, .58]]), deck = curve([[-2.5, 1.015], [-2.36, 1.045], [-2.1, 1.02], [-1, .98], [.95, .975], [1.5, .93], [2.1, .82], [2.5, .62]]);
   put(paint, skin(-2.5, 2.5, 60, x => { const w = W(x), y = low(x), h = side(x), t = Math.max(h + .012, deck(x)); return mirror([[0, y], [w * .86, y], [w * .965, y + .07], [w * .985, y + (h - y) * .45], [w * .97, h - .16], [w, h - .09], [w * .985, h - .025], [w * .93, h + .008], [w * .68, t - .02], [0, t]]); }, { caps: true }));
@@ -151,11 +152,20 @@ export function heroCar() {
   put(paint, skin(-1.22, .3, 20, x => mirror(grow(half(x).slice(2), .007))));                                       // 車頂
   put(paint, skin(-2.26, -1.2, 14, x => { const h = grow(half(x), .007), [a, b] = [h[4], h[5]], k = .42; return [...h.slice(0, 5), [a[0] + (b[0] - a[0]) * k * .3, a[1] + (b[1] - a[1]) * k * .3]]; }, { both: true })); put(paint, skin(.28, 1.24, 12, x => grow(half(x).slice(2, 5), .007), { both: true }));   // 後柱、前柱
   put(paint, BALL, { x: -1.02, y: 1.36, sx: .2, sy: .1, sz: .05 });   // 鯊魚鰭天線
+  // 接縫與飾條：車窗下緣、後擋下緣、行李廂線、保險桿線、側裙。細黑線讓曲面有層次
+  const seam = (x0, x1, n, f, r = .007) => put(black, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(Array.from({ length: n + 1 }, (_, i) => new THREE.Vector3(...f(x0 + (x1 - x0) * i / n)))), n * 2, r, 5));
+  for (const d of [-1, 1]) {
+    seam(-1.25, 1.1, 12, x => [x, .955, d * (base(x) + .012)], .012); seam(-2.3, 2.2, 20, x => [x, side(x) - .2, d * (W(x) + .001)], .004);      // 窗下緣、腰線
+    seam(0, 1, 6, t => [-.55, .3 + t * .62, d * (W(-.55) + .002)], .005); seam(0, 1, 6, t => [.72, .3 + t * .6, d * (W(.72) + .002)], .005);        // 車門縫
+    put(black, loft([[-1, .05, .17, .27], [1.02, .05, .16, .26]], 10, 4), { z: d * .9 });                                                          // 側裙
+  }
+  seam(-1, 1, 12, t => [-2.26 - .02 * (1 - t * t), 1.035, t * .58], .011); seam(-1, 1, 14, t => [-2.506, .69 - .06 * (1 - t * t) + .05, t * .8], .004);   // 後擋下緣、行李廂線
+  box(black, X0 - .004, .53, 0, .012, .012, 1.66);                                                                                               // 保險桿線
   // 輪子：輪拱、胎、雙輻鋁圈
   const arch = new THREE.CylinderGeometry(.43, .43, .1, 32).rotateX(Math.PI / 2), tyre = new THREE.CylinderGeometry(.365, .365, .27, 32).rotateX(Math.PI / 2), dish = new THREE.CylinderGeometry(.285, .285, .275, 28).rotateX(Math.PI / 2), hub = new THREE.CylinderGeometry(.05, .05, .3, 12).rotateX(Math.PI / 2);
   for (const x of [-1.45, 1.47]) for (const z of [-1, 1]) { put(black, arch, { x, y: .4, z: z * .915 }); put(rubber, tyre, { x, y: .365, z: z * .845 }); put(black, dish, { x, y: .365, z: z * .846 }); put(chrome, hub, { x, y: .365, z: z * .846 }); for (let i = 0; i < 10; i++) { const a = Math.floor(i / 2) * 1.2566 + (i % 2 ? .13 : -.13); put(alloy, new THREE.BoxGeometry(.24, .032, .28).translate(.15, 0, 0).rotateZ(a), { x, y: .365, z: z * .85 }); } }
   // 車尾：黑色飾條裡的貫穿式尾燈、四環、RS 銘牌、車牌、黑色下擾流和兩支大橢圓排氣管
-  const X = -2.505; box(black, X, .775, 0, .03, .15, 1.6); box(tail, X - .012, .838, 0, .03, .018, 1.5);
+  const X = X0; box(black, X, .775, 0, .03, .15, 1.6); box(tail, X - .012, .838, 0, .03, .018, 1.5);
   for (const d of [-1, 1]) for (let i = 0; i < 7; i++) box(tail, X - .014, .778, d * (.4 + i * .05), .03, .085 - i * .004, .03);
   for (let i = 0; i < 4; i++) put(chrome, new THREE.TorusGeometry(.058, .0095, 8, 28).rotateY(Math.PI / 2), { x: X - .012, y: .925, z: (i - 1.5) * .086 });
   box(red, X - .008, .925, -.62, .02, .035, .05); box(chrome, X - .008, .925, -.555, .02, .035, .055);

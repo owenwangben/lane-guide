@@ -1,7 +1,7 @@
 // 3D 街景主體：天空與日夜光線、沿路線一段一段產生道路與街道、鏡頭與自動降畫質
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js';
 import { LW, ISLAND, MEDIAN, blocked, carPoint, chase, formAt, groundAt, laneLat, leftAt, lineAt, lotAt, nearTrack, onOther, onRamp, onRoute, plot, random, rightAt, sidewalk, signalAt, spanAt, stepFlow, stepTraffic, stepWalkers, sunAt } from './nav.js';
-import { canvas, makeMaterials } from './materials.js';
+import { canvas, makeMaterials, street } from './materials.js';
 import * as props from './props.js';
 import { Geo, STRIDE, Signs, UP, V, WHITE, block, buildLot, contact, heroCar, person, post, vehicle } from './props.js';
 
@@ -118,7 +118,7 @@ function* buildChunk(trip, mats, index, night) {
         if (b < s0 || a > s1) continue;
         const tunnel = form.form === 'tunnel', open = q.fast || form.form !== 'ground', stop = next.major && Math.abs(b - bb) < .1, left = twin === 2 || tunnel ? 'none' : q.opp;
         if (left !== 'none') strip(G.asphalt, a, b, L, 0, 0, road, 12); if (q.taper) strip(G.asphalt, a, Math.min(b, q.s + q.taper), 0, w, -.004, road, 12); if (q.island) strip(G.asphalt, a, b, q.island * LW, q.island * LW + ISLAND, 0, road, 12);
-        const worn = [[0, 1.03], [.5, .93], [.85, .86], [1.2, .95], [1.75, 1], [2.3, .95], [2.65, .86], [3, .93], [LW, 1.03]];   // 車道內兩條車輪壓過的暗痕
+        const worn = [[0, 1.08], [.45, .92], [.85, .76], [1.2, .9], [1.75, 1.05], [2.3, .9], [2.65, .76], [3.05, .92], [LW, 1.08]];   // 車道內兩條車輪壓過的暗痕
         for (let i = 1; i <= q.n; i++) for (let j = 0; j < worn.length - 1; j++) { const x = k => q.taper ? s => { const u = lineAt(q, i - 1, s); return u + (lineAt(q, i, s) - u) * k / LW; } : laneLat(q, i) - LW / 2 + k, m = road.map(v => v * worn[j][1]), n = road.map(v => v * worn[j + 1][1]); strip(G.asphalt, a, b, x(worn[j][0]), x(worn[j + 1][0]), 0, [m, n, n, m], 12); }
         if (tunnel) tube(a, b, q.width, form, q.opp === 'median');
         if (left === 'median' && open) centre(a, b, form);
@@ -258,8 +258,8 @@ function backdrop() {                                       // 遠方天際線�
   return [mk(A, {}), mk(B, { blending: THREE.AdditiveBlending }), H];
 }
 const LIGHT = {                                             // 白天低角度偏暖、高角度偏白；夜晚
-  low: { top: 0x4f79ad, low: 0xf1c795, sun: 0xffa45c, power: 4.2, env: .95, fill: .7, haze: 0xc9b6a6, far: 0x9d98a3 }, high: { top: 0x1552ae, low: 0x9fc6ea, sun: 0xffefd8, power: 5, env: 1, fill: .75, haze: 0xb7cbdc, far: 0x8ba2b8 },
-  night: { top: 0x050d26, low: 0x2b3654, sun: 0x9db4e6, power: .5, env: 1.15, fill: 1.5, haze: 0x1a2136, far: 0x141b30 },
+  low: { top: 0x4f79ad, low: 0xf1c795, sun: 0xff9a4a, power: 6.4, env: .7, fill: .46, haze: 0xd2b49c, far: 0x9d98a3 }, high: { top: 0x1552ae, low: 0x9fc6ea, sun: 0xffe9c8, power: 7.2, env: .7, fill: .5, haze: 0xa9c3dc, far: 0x8ba2b8 },
+  night: { top: 0x040a1e, low: 0x26304c, sun: 0x9db4e6, power: .75, env: .8, fill: .85, haze: 0x141b30, far: 0x141b30 },
 };
 
 // ---- 後製：亮部光暈、飽和度、暗角。畫到半浮點貼圖再合成；不支援的裝置直接畫 ----
@@ -269,7 +269,7 @@ function makePost(renderer) {
   const mat = (body, uniforms) => new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { t: { value: null }, px: { value: new THREE.Vector2() }, ...uniforms }, vertexShader: 'varying vec2 u; void main(){ u = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'varying vec2 u; uniform sampler2D t; uniform vec2 px; ' + body });
   const bright = mat('uniform float cut; void main(){ vec3 c = (texture2D(t, u + px * vec2(-1., -1.)).rgb + texture2D(t, u + px * vec2(1., -1.)).rgb + texture2D(t, u + px * vec2(-1., 1.)).rgb + texture2D(t, u + px).rgb) * .25; float l = max(c.r, max(c.g, c.b)); gl_FragColor = vec4(min(c * smoothstep(cut, cut * 2., l), vec3(5.)), 1.); }', { cut: { value: 1 } });
   const blur = mat('void main(){ vec3 c = texture2D(t, u).rgb * .227; c += (texture2D(t, u + px * 1.385).rgb + texture2D(t, u - px * 1.385).rgb) * .316; c += (texture2D(t, u + px * 3.231).rgb + texture2D(t, u - px * 3.231).rgb) * .0703; gl_FragColor = vec4(c, 1.); }');
-  const mix = mat(`uniform sampler2D near, wide; uniform float glow, sat, vig; void main(){ vec3 c = texture2D(t, u).rgb + (texture2D(near, u).rgb * .5 + texture2D(wide, u).rgb * .8) * glow; float l = dot(c, vec3(.2126, .7152, .0722)); c = max(mix(vec3(l), c, sat), 0.); vec2 q = u - .5; c *= 1. - vig * dot(q, q); gl_FragColor = vec4(c, 1.);
+  const mix = mat(`uniform sampler2D near, wide; uniform float glow, sat, vig; void main(){ vec3 c = texture2D(t, u).rgb + (texture2D(near, u).rgb * .5 + texture2D(wide, u).rgb * .8) * glow; float l = dot(c, vec3(.2126, .7152, .0722)); c = max(mix(vec3(l), c, sat), 0.); c *= mix(vec3(.9, .98, 1.12), vec3(1.05, 1., .93), smoothstep(.02, .7, l)); c *= mix(1., smoothstep(-.12, .5, l) * .5 + .62, .55); vec2 q = u - .5; c *= 1. - vig * dot(q, q); gl_FragColor = vec4(c, 1.);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
   gl_FragColor.rgb += (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .0058)))) - .5) / 255.; }`, { near: { value: a.texture }, wide: { value: c.texture }, glow: { value: 0 }, sat: { value: 1.08 }, vig: { value: .35 } });
@@ -291,7 +291,7 @@ export function createScene(cv) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   let level = navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.height) < 900 ? 1 : 0;   // 畫質：0 電腦、1 手機、2 省略後製並降解析度、3 不算陰影
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(58, 1, .3, 900), mats = makeMaterials(renderer, level ? 1.5 : 2), post = makePost(renderer), chunks = new Map(), { car, tail, plate, blink } = heroCar();
-  scene.add(car); scene.fog = new THREE.Fog(0xb7cbdc, 90, 430);
+  scene.add(car); scene.fog = new THREE.Fog(0xb7cbdc, 55, 400);
   const U = Object.fromEntries(['top', 'low', 'ground', 'sunCol', 'cloudHi', 'cloudLo'].map(k => [k, { value: new THREE.Color() }])); Object.assign(U, { sunDir: { value: new THREE.Vector3(0, 1, 0) }, disc: { value: 0 }, cloud: { value: 0 } });
   const sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 20), new THREE.ShaderMaterial({ ...SKY, uniforms: U, side: THREE.BackSide, depthWrite: false })); sky.renderOrder = -2;
   const envScene = new THREE.Scene(); envScene.add(sky.clone()); const [far, farLights, hills] = backdrop(); scene.add(sky, hills, far, farLights); envScene.add(far.clone(), farLights.clone()); for (const o of envScene.children.slice(1)) o.position.y = 40;   // 玻璃也反射得到天際線
@@ -304,19 +304,36 @@ export function createScene(cv) {
   const beams = [-.62, .62].map(z => { const o = flat(4.6, 20, glow(0x5c5644)); o.position.set(14.5, .06, z * 1.5); return o; }), rear = flat(3, 3.6, glow(0x4a0803)); rear.position.set(-3.4, .05, 0); for (const o of [...beams, rear]) o.renderOrder = 3;
   const flares = [-1, 1].flatMap(d => [[-2.6, .78, .76], [.62, .99, 1.06]].map(([x, y, z]) => { const o = new THREE.Sprite(new THREE.SpriteMaterial({ map: mats.pool.map, color: 0xff8a00, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false })); o.position.set(x, y, z * d); o.scale.setScalar(x < 0 ? 1.1 : .6); o.userData.side = d; car.add(o); return o; }));   // 方向燈光暈
 
+  // 車燈移動時留下的光帶：離車越遠越淡，車速越快越長。示範車的沿著走過的軌跡彎，其他車的是直的
+  const tape = (() => { const c = canvas(64, 32), x = c.getContext('2d'), d = x.createImageData(64, 32); for (let i = 0; i < 64; i++) for (let j = 0; j < 32; j++) { const k = (j * 64 + i) * 4, v = Math.abs(j - 15.5) / 15.5, a = (1 - i / 63) ** 1.7 * (Math.exp(-v * v * 26) + .3 * Math.exp(-v * v * 4)) * Math.min(1, (1 - v) * 6); d.data[k] = d.data[k + 1] = d.data[k + 2] = 255; d.data[k + 3] = 255 * Math.min(1, a); } x.putImageData(d, 0, 0); return new THREE.CanvasTexture(c); })();
+  const ray = color => new THREE.MeshBasicMaterial({ map: tape, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false, toneMapped: false });
+  const redTape = ray(0xff1a0c), wetTape = ray(0xff1a0c), TN = 16, ribbons = [[-.6, .78, .17, redTape, 2.5], [.6, .78, .17, redTape, 2.5], [-.6, .04, .5, wetTape, 1], [.6, .04, .5, wetTape, 1]].map(([x, y, w, m, from]) => {
+    const g = new THREE.BufferGeometry(), uv = [], idx = []; for (let i = 0; i <= TN; i++) { uv.push(i / TN, 0, i / TN, 1); if (i < TN) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2); }
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((TN + 1) * 6), 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); const o = new THREE.Mesh(g, m); o.frustumCulled = false; o.renderOrder = 4; o.visible = false; scene.add(o); return { o, x, y, w, from };
+  });
+  let pace = 0;
+  const trail = (s, v, moving) => {
+    pace += ((moving ? Math.min(v, 25) : 0) - pace) * (moving ? .12 : 1); const len = pace * .72; for (const r of ribbons) r.o.visible = len > .8; if (len <= .8) return;
+    const at = from => Array.from({ length: TN + 1 }, (_, i) => { const u = s - from - len * i / TN, a = carPoint(trip, u - .4), b = carPoint(trip, u + .4), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [carPoint(trip, u), (b[1] - a[1]) / l, -(b[0] - a[0]) / l]; });
+    const line = { 2.5: at(2.5), 1: at(1) };                  // 車尾燈從車尾開始；地面的紅光從車底開始
+    for (const { o, x, y, w, from } of ribbons) { const p = o.geometry.attributes.position; line[from].forEach(([c, nx, ny], i) => [-w, w].map(k => k * (1 - .55 * i / TN)).forEach((k, j) => p.setXYZ(i * 2 + j, c[0] + nx * (x + k), y, -(c[1] + ny * (x + k))))); p.needsUpdate = true; }
+  };
+  const flatTape = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).rotateY(Math.PI).translate(-.5, 0, 0), carTape = ray(0xff2412), beam = new THREE.MeshBasicMaterial({ map: mats.pool.map, color: 0x6b6350, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false });
+  const addTape = c => { c.tapes = [-.6, .6].map(z => { const o = new THREE.Mesh(flatTape, carTape); o.position.set(-2.1, .78, z); o.renderOrder = 4; c.group.add(o); return o; }); if (night) { const o = new THREE.Mesh(new THREE.PlaneGeometry(11, 3.4).rotateX(-Math.PI / 2), beam); o.position.set(7, .05, 0); o.renderOrder = 3; c.group.add(o); } };
+
   let pending = null; const shadowAt = new THREE.Vector3(1e9, 0, 0);
   const quality = () => { const still = level > 0; car.traverse(o => { if (o.userData.solid ??= o.castShadow) o.castShadow = !still; }); renderer.shadowMap.autoUpdate = !still; sun.castShadow = level < 3; shadowAt.x = 1e9; const size = level > 1 ? 1024 : 2048; if (sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); sun.shadow.map = null; } };
   // 對向車、同向車、行人：純粹是裝飾，隨機出現，每次都不一樣
   const extra = n => Array.from({ length: n }, () => ({ group: new THREE.Group(), at: null })), traffic = extra(7), flow = extra(4), walkers = extra(level ? 16 : 28), actors = [...traffic, ...flow, ...walkers];
-  const makeTraffic = () => [...traffic, ...flow].forEach((c, i) => { c.group.traverse(o => o.geometry?.dispose()); c.group.clear(); const G = Object.fromEntries(['gloss', 'plain', 'steel', 'light', 'shade'].map(k => [k, new Geo()])); vehicle(G, [0, 0, 0], 0, random(i * 53 + 5), night); for (const [k, g] of Object.entries(G)) if (g.i.length) c.group.add(g.mesh(mats[k], k === 'gloss' && level === 0, k !== 'light' && k !== 'shade')); scene.add(c.group); });
+  const makeTraffic = () => [...traffic, ...flow].forEach((c, i) => { c.group.traverse(o => o.geometry?.dispose()); c.group.clear(); const G = Object.fromEntries(['gloss', 'plain', 'steel', 'light', 'shade'].map(k => [k, new Geo()])); vehicle(G, [0, 0, 0], 0, random(i * 53 + 5), night); for (const [k, g] of Object.entries(G)) if (g.i.length) c.group.add(g.mesh(mats[k], k === 'gloss' && level === 0, k !== 'light' && k !== 'shade')); addTape(c); scene.add(c.group); });
   // 行人的一步分成 16 個姿勢，走路時輪流換；8 種長相，用到才產生
   const looks = Array.from({ length: 8 }, () => []), pose = (look, k) => looks[look][k] ??= (() => { const G = { plain: new Geo(), shade: new Geo() }; person(G, [0, 0, 0], 0, random(look * 37 + 11), k / 16); return G.plain.mesh(mats.plain).geometry; })();
   const feet = new Geo(); contact({ shade: feet }, [0, 0, 0], .42, .32); const foot = feet.mesh(mats.shade).geometry;
   walkers.forEach((w, i) => { w.look = i % 8; w.body = new THREE.Mesh(pose(w.look, 0), mats.plain); w.body.castShadow = level === 0; w.body.receiveShadow = true; w.group.add(w.body, new THREE.Mesh(foot, mats.shade)); w.group.visible = false; scene.add(w.group); });
   let lastS = 0;
   const drive = (s, dt) => {
-    const jump = Math.abs(s - lastS) > 60, v = dt && !jump ? Math.max(0, (s - lastS) / dt) : 0; if (jump) for (const c of actors) c.at = null; lastS = s;
-    const place = (list, back) => ({ p, d, show, up = .01, step }, i) => { const c = list[i]; c.group.visible = show; if (!show) return; c.group.position.set(p[0], up, -p[1]); c.group.rotation.y = Math.atan2(d[1], d[0]) + back; if (c.body) c.body.geometry = pose(c.look, Math.floor(step / STRIDE * 16) % 16); };
+    const jump = Math.abs(s - lastS) > 60, v = dt && !jump ? Math.max(0, (s - lastS) / dt) : 0; trail(s, v, dt > 0); if (jump) for (const c of actors) c.at = null; lastS = s;
+    const place = (list, back) => ({ p, d, show, up = .01, step }, i) => { const c = list[i]; c.group.visible = show; if (!show) return; c.group.position.set(p[0], up, -p[1]); c.group.rotation.y = Math.atan2(d[1], d[0]) + back; if (c.tapes) for (const o of c.tapes) o.scale.set(Math.max(.01, dt ? (c.now ?? c.v ?? 0) * .7 : o.scale.x), 1, .36); if (c.body) c.body.geometry = pose(c.look, Math.floor(step / STRIDE * 16) % 16); };
     stepTraffic(trip, traffic, s, dt, Math.random).forEach(place(traffic, Math.PI)); stepFlow(trip, flow, s, v, dt, Math.random).forEach(place(flow, 0)); stepWalkers(trip, walkers, s, dt, Math.random).forEach(place(walkers, 0));
   };
   let trip = null, slow = 0, seen = 0, prev = 0, night = false, envMap = null; const sunDir = new THREE.Vector3(0, 1, 0);
@@ -332,13 +349,13 @@ export function createScene(cv) {
       const alt = night ? 38 : mode === 'day' && now.alt < 14 ? 40 : Math.max(11, now.alt), az = night ? 230 : mode === 'day' && now.alt < 14 ? 215 : now.az, k = Math.min(1, Math.max(0, (alt - 8) / 26)), r = Math.PI / 180;
       const C = key => { const c = new THREE.Color(night ? LIGHT.night[key] : LIGHT.low[key]); return night ? c : c.lerp(new THREE.Color(LIGHT.high[key]), k); }, num = key => night ? LIGHT.night[key] : LIGHT.low[key] + (LIGHT.high[key] - LIGHT.low[key]) * k;
       sunDir.set(Math.sin(az * r) * Math.cos(alt * r), Math.sin(alt * r), -Math.cos(az * r) * Math.cos(alt * r)); U.sunDir.value.copy(sunDir);
-      U.top.value.copy(C('top')); U.low.value.copy(C('low')); U.sunCol.value.copy(C('sun')); U.ground.value.set(night ? 0x1a1a20 : 0x77746c); U.cloudHi.value.set(night ? 0x2b2c40 : 0xffffff); U.cloudLo.value.set(night ? 0x11131f : 0x9fb0c2); U.cloud.value = night ? .5 : .88;
-      sun.color.copy(C('sun')); sun.intensity = num('power'); scene.fog.color.copy(C('haze')); far.material.color.copy(C('far')); hills.material.color.copy(C('far')).lerp(new THREE.Color(night ? 0x0b1420 : 0x5f8a86), .45); farLights.visible = night; renderer.toneMappingExposure = night ? 1.25 : 1.02;
+      U.top.value.copy(C('top')); U.low.value.copy(C('low')); U.sunCol.value.copy(C('sun')); street.rsTop.value.copy(U.top.value); street.rsLow.value.copy(U.low.value); street.rsSun.value.copy(C('sun')); street.rsKey.value.copy(sunDir); street.rsNight.value = night ? 1 : 0; U.ground.value.set(night ? 0x1a1a20 : 0x77746c); U.cloudHi.value.set(night ? 0x2b2c40 : 0xffffff); U.cloudLo.value.set(night ? 0x11131f : 0x9fb0c2); U.cloud.value = night ? .5 : .88;
+      sun.color.copy(C('sun')); sun.intensity = num('power'); scene.fog.color.copy(C('haze')); far.material.color.copy(C('far')); hills.material.color.copy(C('far')).lerp(new THREE.Color(night ? 0x0b1420 : 0x5f8a86), .45); farLights.visible = night; renderer.toneMappingExposure = night ? 1.4 : 1;
       fill.color.set(night ? 0x56648f : 0xe6edf4); fill.groundColor.set(night ? 0x9a6030 : 0xc4b8a2); fill.intensity = num('fill');
       const keep = [U.top.value.clone(), U.low.value.clone()]; for (const c of [U.top.value, U.low.value]) { const g = c.r * .3 + c.g * .59 + c.b * .11; c.lerp(new THREE.Color(g, g, g), night ? .2 : .55); }   // 環境光用較中性的天空，陰影不偏藍
       U.disc.value = 0; const pm = new THREE.PMREMGenerator(renderer); envMap?.dispose(); envMap = pm.fromScene(envScene, 0, 1, 1000); scene.environment = envMap.texture; scene.environmentIntensity = num('env'); pm.dispose(); U.top.value.copy(keep[0]); U.low.value.copy(keep[1]); U.disc.value = night ? 0 : 26;
       for (const m of Object.values(mats)) if (m.userData?.glow) m.emissiveIntensity = m.userData.glow[night ? 1 : 0];
-      envScene.children[2].visible = night; post?.look(night); mats.asphalt.roughness = night ? .62 : 1; mats.pool.visible = night; tail.emissiveIntensity = night ? 1.5 : .6; plate.emissiveIntensity = night ? .5 : .05; under.material.opacity = night ? .55 : .8; for (const o of [...beams, rear]) o.visible = night;
+      envScene.children[2].visible = night; post?.look(night); mats.asphalt.roughness = night ? .62 : 1; mats.pool.visible = night; tail.emissiveIntensity = night ? 1.5 : .6; plate.emissiveIntensity = night ? .5 : .05; under.material.opacity = night ? .7 : .9; redTape.color.set(0xff1a0c).multiplyScalar(night ? 1.15 : .5); wetTape.color.set(0xff1a0c).multiplyScalar(night ? .32 : .05); carTape.color.set(0xff2412).multiplyScalar(night ? .9 : .22); for (const o of [...beams, rear]) o.visible = night;
       makeTraffic(); clear(); return night;
     },
     // 畫出里程 s 的畫面；sure = false 時路上的綠線變黃，代表車道是推估的
@@ -356,10 +373,10 @@ export function createScene(cv) {
       }
       for (const [k, g] of chunks) if (g.guide) g.guide.visible = k * CHUNK < s + 150;     // 折返路線的回程綠線先不顯示
       const p = carPoint(trip, s), a = carPoint(trip, s - 1), b = carPoint(trip, s + 1);
-      car.position.set(p[0], 0, -p[1]); car.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); mats.guide.map = mats.guide.userData.maps[sure ? 0 : 1];
+      car.position.set(p[0], 0, -p[1]); car.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); mats.guide.map = mats.guide.userData.maps[sure ? 0 : 1]; street.rsO.value.copy(car.position); street.rsF.value.set(b[0] - a[0], 0, a[1] - b[1]).normalize(); street.rsGo.value = s;
       const turn = sure ? signalAt(trip, s) : 0, lit = !moving || performance.now() % 720 < 400; for (const d of [-1, 1]) blink[d].emissiveIntensity = turn === d && lit ? 2.6 : 0; for (const o of flares) o.visible = turn === o.userData.side && lit;
-      const { eye, look } = chase(trip, s, camera.aspect < 1 ? 14.5 : 12.5), f = Math.hypot(look[0] - eye[0], look[1] - eye[1]) || 1, u = [(look[0] - eye[0]) / f, (look[1] - eye[1]) / f];   // 鏡頭在車後上方，看得到車道兩側和前方路況
-      camera.position.set(eye[0], 5.2, -eye[1]); camera.lookAt(eye[0] + u[0] * 30, 1.6, -eye[1] - u[1] * 30);
+      const { eye, look } = chase(trip, s, camera.aspect < 1 ? 12.6 : 10.8), f = Math.hypot(look[0] - eye[0], look[1] - eye[1]) || 1, u = [(look[0] - eye[0]) / f, (look[1] - eye[1]) / f];   // 鏡頭在車後上方，看得到車道兩側和前方路況
+      camera.position.set(eye[0], 3.9, -eye[1]); camera.lookAt(eye[0] + u[0] * 30, 1.5, -eye[1] - u[1] * 30);
       for (const o of [sky, far, farLights]) o.position.set(camera.position.x, o === sky ? camera.position.y : 58, camera.position.z); hills.position.set(camera.position.x, 60, camera.position.z); const wild = trip.open ? Math.min(1, [0, 80, 160].filter(k => spanAt(trip, s + k).fast).length / 2) : 0; far.material.opacity = 1 - .75 * wild; floor.position.y = trip.open ? Math.min(-.09, groundAt(trip, s).h - .5, groundAt(trip, s + 150).h - .5) : -.09; floor.position.x = p[0]; floor.position.z = -p[1];
       sun.target.position.set(p[0] + u[0] * 26, 0, -p[1] - u[1] * 26); sun.position.copy(sun.target.position).addScaledVector(sunDir, 130);
       if (level > 0 && shadowAt.distanceTo(sun.target.position) > 2.5) { shadowAt.copy(sun.target.position); renderer.shadowMap.needsUpdate = true; } else if (level > 0) { sun.target.position.copy(shadowAt); sun.position.copy(shadowAt).addScaledVector(sunDir, 130); }

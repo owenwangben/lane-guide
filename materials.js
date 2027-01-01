@@ -200,12 +200,54 @@ function pool() {
   return new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
 }
 
+// ---- 車漆與車窗的反光 ----
+// 把街道當成兩面牆、一片天、一條路，直接算出反射方向會看到什麼：大樓、窗戶、天空、路燈。隨里程移動，所以倒影會流過車身。
+// 只算車身那幾個像素，不用把場景多畫一次。at：車的位置與前進方向；go：里程
+export const street = Object.fromEntries(Object.entries({ rsO: new THREE.Vector3(), rsF: new THREE.Vector3(1, 0, 0), rsKey: new THREE.Vector3(0, 1, 0), rsTop: new THREE.Color(), rsLow: new THREE.Color(), rsSun: new THREE.Color(), rsGo: 0, rsNight: 0 }).map(([k, value]) => [k, { value }]));
+const STREET = `varying vec3 vW; uniform vec3 rsO, rsF, rsKey, rsTop, rsLow, rsSun; uniform float rsGo, rsNight;
+float rsH(vec2 p){ return fract(sin(dot(p, vec2(41.31, 289.17))) * 43758.5453); }
+float rsN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(rsH(i), rsH(i + vec2(1., 0.)), f.x), mix(rsH(i + vec2(0., 1.)), rsH(i + 1.), f.x), f.y); }
+vec3 rsSee(vec3 P, vec3 r){
+  vec3 R = vec3(-rsF.z, 0., rsF.x), o = P - rsO; float x = dot(o, R), side = dot(r, R), along = dot(r, rsF), s = side < 0. ? -1. : 1., d0 = rsGo + dot(o, rsF);
+  float t = (14. * s - x) / (s * max(abs(side), .03)), h = P.y + t * r.y, d = d0 + t * along, cell = floor(d / 15.), tall = 8. + 24. * rsH(vec2(cell, s));
+  vec3 c = mix(rsLow, rsTop, pow(max(r.y, 0.), .7) * .85) * .62;
+  if (r.y > .05) { vec2 q = vec2(d0 + 40. * along / r.y, x + 40. * side / r.y) / 22.; float n = rsN(q) * .6 + rsN(q * 2.3 + 5.) * .4; c = mix(c, mix(rsLow, vec3(1.), .5) * .85, smoothstep(.44, .74, n) * .75 * (1. - rsNight)); }
+  vec2 w = vec2(d / 2.7, h / 3.3), fw = fwidth(w); float solid = clamp((tall - h) / max(fwidth(h), .05) + .5, 0., 1.);
+  if (solid > 0.) {                                          // 大樓：向光面亮、背光面暗，窗戶是深色玻璃，夜裡有的亮燈。太密的窗戶糊成一片，才不會閃爍
+    float far = max(smoothstep(18., 70., t), clamp(max(fw.x, fw.y) * 2.2 - .15, 0., 1.)), win = mix(step(.2, fract(w.x)) * step(fract(w.x), .78) * step(.28, fract(w.y)) * step(fract(w.y), .84), .34, far), on = mix(step(.58, rsH(floor(w) + s * 37.)), .4, far);
+    vec3 wall = mix(vec3(.56, .5, .44), vec3(.3, .33, .38), rsH(vec2(cell, s + 7.))) * mix(.34, 1.25, smoothstep(-.2, .5, dot(R, rsKey) * -s));
+    c = mix(c, mix(mix(wall, rsLow * .22, win), vec3(.012, .013, .02) + vec3(1.5, 1.02, .55) * win * on, rsNight), solid);
+  }
+  if (r.y < 0.) { float g = -P.y / min(r.y, -.02), y = x + g * side; c = mix(vec3(.085, .088, .095), vec3(.02, .021, .026), rsNight) * (abs(y) > 8.5 ? 2.1 : 1.); }      // 路面與較亮的人行道
+  if (r.y > .05) { float q = (7.4 - P.y) / r.y, y = x + q * side, e = fract((d0 + q * along) / 26.) - .5; c += vec3(4.2, 2.9, 1.5) * rsNight * smoothstep(1.5, .1, abs(abs(y) - 6.5)) * smoothstep(.075, .01, abs(e)); }      // 路燈一盞一盞滑過
+  return c;
+}
+`;
+// 示範路線的亮線：車子後面已經走過，淡掉，才看得到路面
+export function fadeBehind(m) {
+  m.onBeforeCompile = s => { Object.assign(s.uniforms, street); s.vertexShader = 'varying vec3 vW;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvW = (modelMatrix * vec4(transformed, 1.)).xyz;'); s.fragmentShader = 'varying vec3 vW; uniform vec3 rsO, rsF;\n' + s.fragmentShader.replace('#include <opaque_fragment>', 'diffuseColor.a *= mix(.08, 1., smoothstep(-3., 3.5, dot(vW - rsO, rsF)) + step(25., distance(vW, rsO)));\n#include <opaque_fragment>'); };
+  return m;
+}
+// coat：表面清漆的反光；metal：金屬漆帶本身顏色的反光
+export function reflectStreet(m, coat, metal) {
+  m.onBeforeCompile = s => {
+    Object.assign(s.uniforms, street);
+    s.vertexShader = 'varying vec3 vW;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvW = (modelMatrix * vec4(transformed, 1.)).xyz;');
+    s.fragmentShader = STREET + s.fragmentShader.replace('#include <opaque_fragment>', `{ vec3 N = inverseTransformDirection(normal, viewMatrix), E = normalize(cameraPosition - vW), r = reflect(-E, N); float f = pow(1. - clamp(dot(N, E), 0., 1.), 4.);
+      outgoingLight += rsSee(vW, r) * (vec3(${coat.toFixed(3)}) + f * .55 + diffuseColor.rgb * ${metal.toFixed(3)});
+      float rim = pow(1. - clamp(dot(N, E), 0., 1.), 3.) * smoothstep(-.2, .6, N.y);
+      outgoingLight += rsSun * pow(max(dot(r, rsKey), 0.), 120.) * .6 + mix(rsLow * .16, vec3(.5, .62, .95) * .1, rsNight) * rim; }
+      #include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => 'street' + coat + metal; m.envMapIntensity = .45; return m;
+}
+
 export function makeMaterials(renderer, scale) {
   gl = renderer; K = scale;
   const flat = o => new THREE.MeshStandardMaterial({ vertexColors: true, ...o }), M = {
     asphalt: surface(1024, 1024, .5, (put, X, rnd) => {
       const S = 1024, wrap = f => { for (const a of [-S, 0, S]) for (const b of [-S, 0, S]) { X[0].save(); X[0].translate(a, b); f(X[0]); X[0].restore(); } };   // 跨邊界的圖樣也能無縫拼接
-      put(0, 0, S, S, { c: '#888784', r: .84, z: .5 }); grain(X[0], DUST, .16); grain(X[0], SOFT, .12, 'multiply', 3); grain(X[2], DUST, .8); grain(X[1], SOFT, .28, 'overlay', 3);
+      put(0, 0, S, S, { c: '#7e7d7b', r: .74, z: .5 }); grain(X[0], DUST, .2); grain(X[0], SOFT, .12, 'multiply', 3); grain(X[2], DUST, .8); grain(X[1], SOFT, .28, 'overlay', 3);
       for (let i = 0; i < 9000; i++) { const v = rnd() < .5 ? 158 + rnd() * 30 : 84 + rnd() * 26; X[0].fillStyle = `rgba(${v},${v},${v},.55)`; const r = .7 + rnd() * 1.1; X[0].fillRect(rnd() * S, rnd() * S, r, r); }
       for (let i = 0; i < 5; i++) { const px = rnd() * S, py = rnd() * S, r = 40 + rnd() * 90; wrap(x => { const g = x.createRadialGradient(px, py, 2, px, py, r); g.addColorStop(0, 'rgba(38,38,42,.2)'); g.addColorStop(1, 'rgba(38,38,42,0)'); x.fillStyle = g; x.fillRect(px - r, py - r, r * 2, r * 2); }); }
       for (let i = 0; i < 9; i++) { let px = rnd() * S, py = rnd() * S, a = rnd() * 6.28; const pts = [[px, py]], tar = i < 3; for (let k = 0; k < 26; k++) { a += rnd() * .9 - .45; px += Math.cos(a) * 12; py += Math.sin(a) * 12; pts.push([px, py]); } wrap(x => { x.strokeStyle = tar ? 'rgba(42,43,46,.6)' : 'rgba(46,46,50,.5)'; x.lineWidth = tar ? 5 : 1.3; x.lineJoin = 'round'; x.beginPath(); pts.forEach(p => x.lineTo(...p)); x.stroke(); }); }
@@ -215,8 +257,8 @@ export function makeMaterials(renderer, scale) {
     sheet: surface(256, 256, 3, (put, X) => { put(0, 0, 256, 256, { c: '#dfe2e3', r: .42, m: .45 }); for (let i = 0; i < 256; i += 16) { put(i, 0, 5, 256, { c: '#c3c8ca', r: .45, m: .5, z: .55 }); } grain(X[0], SOFT, .16, 'multiply'); }),
     grass: surface(256, 256, 1.2, (put, X) => { put(0, 0, 256, 256, { c: '#6f8a48', r: .95, z: .5 }); grain(X[0], FINE, .6); grain(X[0], SOFT, .3, 'multiply'); grain(X[2], FINE, .9); }),
     shop: surface(1024, 512, 1.2, shopfronts, { glow: [.3, 1.7] }),
-    leaf: foliage(), poster: posters(), decal: decals(), guide: new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }), pool: pool(), shade: contact(),
-    plain: flat({ roughness: .72, metalness: .04 }), gloss: flat({ roughness: .24, metalness: .35 }), steel: flat({ roughness: .24, metalness: .95 }),
+    leaf: foliage(), poster: posters(), decal: decals(), guide: fadeBehind(new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 })), pool: pool(), shade: contact(),
+    plain: flat({ roughness: .72, metalness: .04 }), gloss: reflectStreet(flat({ roughness: .24, metalness: .35 }), .07, .5), steel: flat({ roughness: .24, metalness: .95 }),
     paint: flat({ roughness: .6, map: worn(), alphaTest: .5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     puddle: new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: .03, metalness: .15, transparent: true, opacity: .72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     water: new THREE.MeshStandardMaterial({ color: 0x35525a, roughness: .08, metalness: .2 }),

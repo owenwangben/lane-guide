@@ -172,9 +172,10 @@ async function reroute({ longitude: lon, latitude: lat, heading, speed }) {
     lost = '已離開路線'; drift.at = null; status('重新規劃失敗，10 秒後再試。', true);
   }
 }
-async function startPoint() {                               // 起點欄的地址；空白就用目前位置
+const SPARE = { name: '敦化北路口（拿不到目前位置，先用這裡模擬）', lon: 121.54935, lat: 25.05768 };
+async function startPoint() {                               // 起點欄的地址；空白就用目前位置；沒有定位（例如在電腦上測試）就用預設起點
   $('picks').replaceChildren(); status('搜尋地址…');
-  const typed = $('from').value.trim(), start = typed ? (await geocode(typed, here))[0] : await locate();
+  const typed = $('from').value.trim(), start = typed ? (await geocode(typed, here))[0] : await locate().catch(e => (console.warn(e), SPARE));
   if (!start) throw Error(`找不到起點「${typed}」。`);
   return start;
 }
