@@ -46,20 +46,34 @@ const glyphs = v => v.split('|').map(l => ['↰', '↑', '↱'].filter(g => l.sp
 
 const roadName = names => names?.find(n => /[一-鿿]/.test(n) && !/^[台臺]\d/.test(n)) ?? '';   // 不要「5」「台5線」這種編號
 
-function readLanes(edge, tags = {}) {
+export const keyOf = e => e.way_id + (e.forward === false ? '-' : '+');   // 每條 way 的每個行進方向
+// seen：sight.js 判讀的結果 { n, max, src } 或只有路寬 { width }。和 OSM 不同時用判讀的；ok：OSM 的數字和哪一種判讀相符
+export function readLanes(edge, tags = {}, seen) {
   const oneway = edge.traversability !== 'both', way = edge.forward === false ? 'backward' : 'forward';
   const turn = tags['turn:lanes:' + way] ?? (oneway ? tags['turn:lanes'] : undefined);
   const count = +(tags['lanes:' + way] ?? (oneway ? tags.lanes : Math.ceil(tags.lanes / 2)));
   const bus = (tags['bus:lanes:' + way] ?? tags['bus:lanes'] ?? '').split('|').flatMap((v, i) => v === 'designated' ? [i + 1] : []);
-  if (turn) { const arrows = glyphs(turn); return { n: arrows.length, arrows, bus, src: 'osm' }; }
-  return count ? { n: count, bus, src: 'count' } : { n: Math.max(1, edge.lane_count || 1), bus, src: 'guess' };
+  const fits = n => seen?.n && (n === seen.n || n - bus.length === seen.n) ? seen.src : undefined;
+  if (turn) { const arrows = glyphs(turn); return { n: arrows.length, arrows, bus, src: 'osm', ok: fits(arrows.length) }; }
+  if (count && (!seen?.n || fits(count))) return { n: count, bus, src: 'count', ok: fits(count) };
+  return seen?.n ? { n: seen.n, bus: [], src: seen.src } : { n: Math.max(1, edge.lane_count || 1), bus, src: 'guess', width: seen?.width };
 }
 
 const VERB = { 9: ['靠右', 1], 10: ['右轉', 1], 11: ['右後方轉彎', 1], 12: ['迴轉', 1], 13: ['迴轉', -1], 14: ['左後方轉彎', -1], 15: ['左轉', -1], 16: ['靠左', -1],
   17: ['上匝道', 0], 18: ['走右側匝道', 1], 19: ['走左側匝道', -1], 20: ['從右側出口離開', 1], 21: ['從左側出口離開', -1], 23: ['靠右', 1], 24: ['靠左', -1], 26: ['進入圓環', 0], 27: ['離開圓環', 0] };
 
+// 沒有資料的路段怎麼猜：量得到路寬就用路寬，不然看同一條路（不分段）附近的線數，再不然看道路等級。仍然標成推估
+const trunkName = n => n.replace(/[一二三四五六七八九十]+段$/, '');
+function fillGuess(segs) {
+  const known = segs.filter(q => q.src !== 'guess' && !q.roundabout), usual = { motorway: 3, trunk: 3, primary: 3, secondary: 3, tertiary: 2 };
+  for (const q of segs) if (q.src === 'guess' && !q.roundabout && !q.ramp && MAJOR.includes(q.cls)) {
+    const two = o => o.opp === 'line', near = known.filter(o => q.name && trunkName(o.name) === trunkName(q.name) && two(o) === two(q)).sort((a, b) => Math.abs(a.s - q.s) - Math.abs(b.s - q.s)).slice(0, 3).map(o => o.n).sort((a, b) => a - b);
+    q.n = q.width ? Math.max(1, Math.round((q.width - .3) / 3.35)) : near[near.length >> 1] ?? (two(q) ? q.n : Math.max(q.n, usual[q.cls]));
+  }
+}
+
 // label：手標車道 { LINE, SEG, CROSS }，可以給多組；路線經過時優先採用
-export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides = [], levels = [] }, label) {
+export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides = [], levels = [], seen = {} }, label) {
   const path = makePath(shape), length = path.length;
   const between = (s0, s1) => { const a = path.dir(s0), b = path.dir(s1); return Math.atan2(a[1] * b[0] - a[0] * b[1], a[0] * b[0] + a[1] * b[1]) / RAD; };
   let turns = maneuvers.filter(m => VERB[m.type] && path.S[m.i] > 15).map(m => {
@@ -76,9 +90,11 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
   turns = turns.filter(t => !t.drop);
 
   let segs = edges.map(e => ({
-    s: path.S[e.begin_shape_index], ...readLanes(e, tags[e.way_id]), cls: e.road_class, name: roadName(e.names), roundabout: !!e.roundabout, fast: isFast(e),
+    s: path.S[e.begin_shape_index], ...readLanes(e, tags[e.way_id], seen[keyOf(e)]), cls: e.road_class, ramp: e.use === 'ramp', name: roadName(e.names), roundabout: !!e.roundabout, fast: isFast(e),
     opp: e.traversability === 'both' ? 'line' : MAJOR.includes(e.road_class) && !e.roundabout && e.use !== 'ramp' ? 'median' : 'none',
   }));
+
+  fillGuess(segs);
 
   const arms = readSides(path, sides), joins = [];           // joins：斜向匯入（into）或分出的支線在哪一側
   let crosses = turns.filter(t => t.dir && Math.abs(t.angle) > 35).map(t => ({ a: t.s - 16, b: t.s + 16, left: true, right: true, major: true, arms: [] }));
@@ -119,7 +135,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
   for (const s of [0, ...crosses.filter(c => c.major).map(c => c.a), ...turns.map(t => t.stop)])
     if (s >= 0 && s < length && !starts.has(s)) starts.set(s, { ...active(s), s });
   let spans = [...starts.values()].filter(q => q.s < length).sort((a, b) => a.s - b.s);
-  const same = (a, b) => a.n === b.n && a.island === b.island && a.cls === b.cls && a.name === b.name && a.opp === b.opp && a.src === b.src && a.unsure === b.unsure && String(a.arrows) === String(b.arrows);
+  const same = (a, b) => a.n === b.n && a.island === b.island && a.cls === b.cls && a.name === b.name && a.opp === b.opp && a.src === b.src && a.ok === b.ok && a.unsure === b.unsure && String(a.arrows) === String(b.arrows);
   // 太短的片段（路口內的連接段）併進下一段
   spans.forEach((q, i) => { const next = spans[i + 1]; if (next && next.s - q.s < (q.src === 'guess' ? 40 : 15) && !turns.some(t => t.dir && t.stop > q.s + 0.5 && t.stop <= next.s + 0.5)) { next.s = q.s; q.drop = true; } });
   spans = spans.filter(q => !q.drop);
@@ -342,13 +358,15 @@ function arc(path, s, s0, s1, la, lb) {
   const C = k > 0 ? [A[0] + u[0] * k, A[1] + u[1] * k] : [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], w = (s - s0) / (s1 - s0);
   return [0, 1].map(j => (1 - w) ** 2 * A[j] + 2 * w * (1 - w) * C[j] + w * w * B[j]);
 }
+// 轉彎後的路段是第幾段。起點就在路口前時（停止線在 0 公尺），第一段就是轉彎後
+const afterTurn = (spans, t) => t.stop < .5 ? 0 : spans.findIndex(q => q.s >= t.stop - 0.5 && q.s > 0);
 // 示範車的位置：轉彎處用曲線接起轉彎前後的車道
 export function carPoint(trip, s) {
   const { path } = trip;
   for (const t of trip.turns) {
     if (t.exit && s > t.s - 14 && s < t.exit + 16) return arc(path, s, t.s - 14, t.exit + 16, carLat(trip, t.s - 14), carLat(trip, t.exit + 16));   // 圓環右轉：從入口平順接到出口
     if (!t.dir || !sharp(t) || Math.abs(s - t.s) > 30) continue;
-    const i = trip.spans.findIndex(q => q.s >= t.stop - 0.5 && q.s > 0), before = trip.spans[Math.max(0, i - 1)], after = trip.spans[i] ?? before;
+    const i = afterTurn(trip.spans, t), before = trip.spans[Math.max(0, i - 1)], after = trip.spans[i] ?? before;
     const la = laneLat(before, before.lane), lb = after.enter ? laneLat(after, after.enter) : laneLat(after, after.lane);
     const d = Math.min(28, Math.max(t.dir > 0 ? 11 : 14, 6 + t.dir * (la + path.shift(t.s - 20)), 6 + t.dir * (lb + path.shift(t.s + 20))));
     if (Math.abs(s - t.s) >= d) continue;
@@ -361,7 +379,7 @@ export function carPoint(trip, s) {
 function makeEvents({ path, spans, turns, crosses, length }) {
   const ev = [];
   for (const t of turns) {
-    const next = spans.find(q => q.s >= t.stop - 0.5 && q.s > 0);
+    const next = spans[afterTurn(spans, t)];
     const stay = t.on.includes(t.name), where = !t.name || !t.dir && t.type !== 17 ? '' : !stay ? (t.verb.endsWith('轉') ? '進' : '，往') + t.name : t.verb === '迴轉' ? '' : '，繼續走' + t.name;   // 已經在這條路上，就不說「進」
     ev.push({ s: t.stop, order: 0, text: t.verb + where + (t.dir && next?.n > 1 && next.src !== 'guess' ? `，走第 ${next.lane} 車道` : '') });
   }

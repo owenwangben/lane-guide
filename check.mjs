@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, LABELS } from './lane.js';
 import { fetchRoute, landKind } from './services.js';
+import { countLanes, freeway, plan, settle } from './sight.js';
+import { FREEWAY } from './freeway.js';
 import { allowedLanes, blocked, buildTrip, chase, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, lotAt, makePath, nearTrack, needReroute, onRoute, random, readFix, rightAt, signalAt, simSpeed, skip, spanAt, stepFlow, stepTraffic, stepWalkers, sunAt, walkAt } from './nav.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('fixtures.json', import.meta.url)));
@@ -54,6 +56,27 @@ assert.deepEqual(one({ oneway: 'yes', 'turn:lanes': 'left|through|through;right'
 // 民生東路西向：四段是 2 線（航照），不能照 OSM 的 4 線；三段是 4 線
 for (const q of trips.west.spans) { if (q.name === '民生東路四段') assert.equal(q.n, 2, '四段西向 ' + Math.round(q.s)); if (q.name === '民生東路三段') assert.equal(q.n, 4, '三段西向'); }
 assert(trips.west.spans.filter(q => q.name === '民生東路四段').reduce((a, q) => a + q.end - q.s, 0) > 550, '四段西向要整段都有'); assert.equal(trips.west.spans.at(-1).src, 'count', '出了手標路段要標示為 OSM');
+
+// 看空照圖數車道（數字是 2027-01-01 從真實航照量到的）：[橫向位置, 看得到的比例, 最長連續公尺]
+const L = (...a) => a.map(([v, f, g]) => ({ v, f, g })), see = (lines, l, r, way) => { const q = countLanes(L(...lines), { l, r }, way); return q && [q.n, q.max, q.sure]; };
+assert.deepEqual(see([[-7.2, .66, 10], [-4.9, .78, 14], [-1.8, .49, 5], [1.2, .49, 5], [4.2, .96, 46]], -5.1, 8.9), [3, 4, true], '民權東路四段：3 線，外側還有慢車道');
+assert.deepEqual(see([[-9.8, .93, 27], [-5.8, 1, 80], [-2.5, .49, 5], [.7, .48, 5], [4, 1, 80], [5, .92, 20]], -6.3, 5.4), [3, 3, true], '嘉義忠孝路：3 線');
+assert.deepEqual(see([[-9.2, .43, 5], [-6.1, .98, 63], [-2.8, .51, 5], [.2, .53, 5], [3.8, .79, 20]], -12.8, 3.6), [3, 3, true], '寶山路：不能把實線另一邊的對向車道算進來');
+assert.deepEqual(see([[-7.5, .87, 12], [-4, .28, 4], [-.8, .95, 35], [2.6, .44, 5], [6, .68, 17]], -9.1, 10, false)?.[0], 2, '桃園中山路：雙向道每向 2 線');
+assert.notEqual(see([[-9.5, .71, 12], [4, .47, 5]], -4.4, 3.7)?.[2], true, '樹蔭遮住，不能說有把握');
+const sure = (n, max = n) => ({ n, max, sure: true, clear: true });
+assert.equal(settle([sure(2), sure(2)], 4).n, 2, '兩次都看到 2 線，推翻 OSM'); assert.equal(settle([sure(2)], 4), null, '只看到一次，不推翻 OSM'); assert.equal(settle([sure(2), sure(4)], 4).n, 4, '有一次和 OSM 相符就不推翻');
+assert.equal(settle([sure(3, 4)], 4).n, 4); assert.equal(settle([sure(3, 4)], 0).n, 3, 'OSM 沒資料就用看到的'); assert.equal(settle([{ n: 2, max: 2, sure: false }], 0), null);
+// 判讀結果怎麼用：補缺、更正、相符；沒有資料時看同一條路附近，不再一律當成 1 線
+const street = (seen, tags) => buildTrip({ shape: [0, 1, 2, 3].map(i => [121.5 + i * .003, 25]), edges: [0, 1, 2].map(i => ({ ...edge, traversability: 'forward', names: ['測試路' + '一二三'[i] + '段'], way_id: i + 1, begin_shape_index: i, end_shape_index: i + 1 })), maneuvers: [], tags, seen }).spans.map(q => [q.n, q.src, !!q.ok]);
+assert.deepEqual(street({ '1+': { n: 3, max: 3, src: 'photo' }, '2+': { n: 2, max: 2, src: 'photo' } }, { 1: { lanes: '3' }, 2: { lanes: '4' } }), [[3, 'count', true], [2, 'photo', false], [3, 'guess', false]]);
+assert.deepEqual(street({ '3+': { width: 13.4 } }, { 1: { lanes: '2' } }).at(-1), [4, 'guess', false], '量得到路寬就用路寬猜');
+// 國道偵測器：要在同一個方向、同一層（平面或高架）的路上才算
+const [vLon, vLat, vN, vDir] = FREEWAY.find(v => v[3] === 180 && !v[4]), drive = (way, names) => freeway({ shape: [[vLon, vLat - .004 * way], [vLon, vLat], [vLon, vLat + .004 * way]], edges: [0, 1].map(i => ({ ...edge, traversability: 'forward', road_class: 'motorway', names, begin_shape_index: i, end_shape_index: i + 1 })) });
+assert.equal(vDir, 180); assert.equal(drive(-1, ['國道1號'])['1+']?.n, vN); assert.deepEqual(drive(1, ['國道1號']), {}, '反方向的偵測器不能用'); assert.deepEqual(drive(-1, ['五股楊梅高架道路']), {}, '平面的偵測器不能用在高架');
+// 判讀的線數怎麼變，示範車都要在車道內、不跳動
+for (const [id, d] of Object.entries(data)) { const dice = random(3), t = buildTrip({ ...d, seen: Object.fromEntries(plan(d).map(j => { const n = 1 + Math.floor(dice() * 5); return [j.key, { n, max: n, src: 'photo' }]; })) }, LABELS); for (let s = 0, p = carPoint(t, 0); s < t.length; s++) { const c = carPoint(t, s); assert(Math.hypot(c[0] - p[0], c[1] - p[1]) < 2.5, `${id} ${s}m 換了線數後示範車跳動`); p = c; } }
+for (const d of Object.values(data)) for (const j of plan(d)) assert(j.at.length > 0 && j.at.length <= 3 && j.at.every(o => o.half >= 20 && o.half <= 40));
 
 // 高低型態：高架、隧道、平面照標籤分開；高架下的地面比路面低，隧道上方有山；市區短橋當平面
 const road = (list, kind = 'motorway') => buildTrip({ shape: list.concat(0).map((_, i) => [121.5 + i * .005, 25]), edges: list.map((x, i) => ({ ...edge, traversability: 'forward', road_class: kind, way_id: i + 1, begin_shape_index: i, end_shape_index: i + 1, ...x })), maneuvers: [], tags: { 4: { embankment: 'yes' } } });
