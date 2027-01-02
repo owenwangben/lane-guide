@@ -85,7 +85,7 @@ body:not([data-view=search]) .search,body:not([data-view=trip]) .trip,body[data-
 </main>
 <section id="panel">
   <h1 class="search">輸入目的地，開始測試</h1>
-  <p id="status" role="status">灰色奧迪是示範車，代表該走的車道，不是你的位置。路上的線是黃色時，車道數是推估。</p>
+  <p id="status" role="status">灰色奧迪是示範車，代表該走的車道，不是你的位置。路上或小地圖的線是黃色時，車道數是推估。</p>
   <form id="find" class="search">
     <input type="search" id="from" placeholder="起點：目前位置" aria-label="起點，空白代表目前位置" autocomplete="off">
     <div class="bar"><input type="search" id="to" placeholder="目的地：地址或地標" aria-label="目的地" autocomplete="off" required><button class="go" id="plan">規劃</button></div>
@@ -134,7 +134,7 @@ async function countLanes(route, from) {
   const path = makePath(route.shape), jobs = plan(route, path), alive = () => trip?.route === route;
   for (let a = from; a < path.length && alive(); a += 2500) if (await inspect(path, jobs, known.tags ?? {}, seen, a, a + 2500, alive) && alive()) { use(route); paint(!!mode); if (!mode) summary(); }
 }
-const summary = () => { const share = f => Math.round(100 * trip.spans.reduce((a, q) => a + (f(q) ? q.end - q.s : 0), 0) / trip.length); status(`${trip.title}，${(trip.length / 1000).toFixed(1)} 公里。車道數有資料 ${share(q => q.src !== 'guess')}%（空照圖或偵測器確認過 ${share(q => q.ok || ['photo', 'vd', 'label'].includes(q.src))}%），箭頭有資料 ${share(q => q.arrows)}%。` + (known.tags ? '' : ' 車道與店家資料這次沒讀到。'), !known.tags); };
+const summary = () => { const share = f => Math.round(100 * trip.spans.reduce((a, q) => a + (f(q) ? q.end - q.s : 0), 0) / trip.length); status(`${trip.title}，${(trip.length / 1000).toFixed(1)} 公里。車道數有資料 ${share(q => q.src !== 'guess')}%（空照圖、電子地圖或偵測器確認過 ${share(q => q.ok || ['photo', 'map', 'vd', 'label'].includes(q.src))}%），箭頭有資料 ${share(q => q.arrows)}%。` + (known.tags ? '' : ' 車道與店家資料這次沒讀到。'), !known.tags); };
 // 國道與橋的兩側：每 60 公尺查一次土地利用（右近、右遠、左近、左遠），查到後重畫；查不到就用程式變化
 async function survey(t) {
   const spots = []; for (let s = 0; s <= t.length + 60; s += 60) for (const x of [55, 105, -70, -120]) { const [lon, lat] = t.path.lonlat(Math.min(s, t.length)), d = t.path.dir(s); spots.push([lon + d[1] * x / 100800, lat - d[0] * x / 111195]); }
@@ -188,7 +188,7 @@ $('find').onsubmit = e => { e.preventDefault(); busy(async () => {
 }); };
 PRESETS.forEach((p, i) => $('preset').add(new Option(p.name, i)));
 $('preset').onchange = e => { const p = PRESETS[e.target.value]; e.target.value = ''; if (p) busy(async () => go(await startPoint(), p)); };
-$('again').onclick = () => { stop(); view('search'); toPanel(); status('灰色奧迪是示範車，代表該走的車道，不是你的位置。路上的線是黃色時，車道數是推估。'); };
+$('again').onclick = () => { stop(); view('search'); toPanel(); status('灰色奧迪是示範車，代表該走的車道，不是你的位置。路上或小地圖的線是黃色時，車道數是推估。'); };
 
 // ---- 提示 ----
 const text = (el, t) => { if (el.textContent !== t) el.textContent = t; };
@@ -213,11 +213,11 @@ function say(key, t) {
   const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-TW'; speechSynthesis.speak(u);
 }
 // 車道數的來源要講清楚：OSM 是網友標的，抽查發現有標錯的；空照圖自動判讀也可能看錯
-const NOTE = { guess: '沒有車道資料，車道數是推估', count: '車道數來自 OSM，未確認；走法是推估', osm: '車道數來自 OSM，未確認', label: '', photo: '車道數由空照圖自動判讀；走法是推估', vd: '車道數來自高公局偵測器；走法是推估' }, CHECKED = { photo: '空照圖', vd: '高公局偵測器' }, NEXT = $('next').parentElement;
+const NOTE = { guess: '沒有可靠的車道資料，車道數是推估', count: '車道數來自 OSM，未確認；走法是推估', osm: '車道數來自 OSM，未確認', label: '', photo: '車道數由空照圖自動判讀；走法是推估', vd: '車道數來自高公局偵測器；走法是推估', map: '車道數由電子地圖的路寬判斷；走法是推估' }, CHECKED = { photo: '空照圖', vd: '高公局偵測器', map: '電子地圖的路寬' }, NEXT = $('next').parentElement;
 function paint(moving) {
   if (!trip) return;
   const q = spanAt(trip, s), lane = laneAt(trip, s), e = trip.events.find(x => x.s > s + .5);
-  world?.render(s, q.src !== 'guess' && !lost, moving);
+  world?.render(s, !lost, moving);
   if (lost) { text($('dist'), '示範車暫停'); text($('msg'), lost); lanes($('now')); NEXT.hidden = true; text($('note'), ''); return; }
   text($('road'), trip.spans.findLast(x => x.name && x.s <= s)?.name ?? ''); drawMap();
   lanes($('now'), q, lane); text($('note'), q.unsure ? '這段標線待現場確認' : q.ok ? `車道數和${CHECKED[q.ok]}相符` + (q.src === 'count' ? '；走法是推估' : '') : NOTE[q.src]);
@@ -231,12 +231,13 @@ function paint(moving) {
   const c = cue(d, speed); if (c) say(e.s + c, c === 'now' ? e.text : `前方 ${Math.round(d / 10) * 10} 公尺，${e.text}`);
 }
 
-// 小地圖：行進方向朝上，綠線是路線，灰線是交會的路
+// 小地圖：行進方向朝上，綠線是路線（車道數是推估的路段為黃線），灰線是交會的路
 function drawMap() {
   const x = $('map').getContext('2d'), R = 124, k = .78, p = trip.path.at(s), d = trip.path.dir(s), to = ([a, b]) => { const u = a - p[0], v = b - p[1]; return [R + (u * d[1] - v * d[0]) * k, R + 34 - (u * d[0] + v * d[1]) * k]; };
   x.clearRect(0, 0, 248, 248); x.save(); x.beginPath(); x.arc(R, R, 121, 0, 7); x.clip(); x.fillStyle = 'rgba(14,20,31,.9)'; x.fillRect(0, 0, 248, 248); x.lineCap = x.lineJoin = 'round';
   x.strokeStyle = '#5b6b80'; for (const c of trip.crosses) if (Math.abs(c.a - s) < 260) for (const m of c.arms) { const o = trip.path.at(m.s), h = m.heading * Math.PI / 180; x.lineWidth = m.half * 1.3; x.beginPath(); x.moveTo(...to(o)); x.lineTo(...to([o[0] + Math.sin(h) * 260, o[1] + Math.cos(h) * 260])); x.stroke(); }
-  const near = trip.dots.slice(Math.max(0, Math.floor((s - 160) / 6)), Math.ceil((s + 300) / 6) + 1); for (const [c, w] of [['#5b6b80', 17], ['#3ff0b4', 8]]) { x.strokeStyle = c; x.lineWidth = w; x.beginPath(); near.forEach(q => x.lineTo(...to(q))); x.stroke(); }
+  const from = Math.max(0, s - 160), line = (a, b, c, w) => { x.strokeStyle = c; x.lineWidth = w; x.beginPath(); trip.dots.slice(Math.floor(a / 6), Math.ceil(b / 6) + 1).forEach(q => x.lineTo(...to(q))); x.stroke(); };
+  line(from, s + 300, '#5b6b80', 17); line(from, s + 300, '#3ff0b4', 8); for (const q of trip.spans) if (q.src === 'guess' && q.end > from && q.s < s + 300) line(Math.max(from, q.s), Math.min(s + 300, q.end), '#ffb020', 8);
   x.fillStyle = '#fff'; x.strokeStyle = '#b3260f'; x.lineWidth = 5; x.beginPath(); x.moveTo(R, R + 14); x.lineTo(R + 14, R + 48); x.lineTo(R, R + 40); x.lineTo(R - 14, R + 48); x.closePath(); x.stroke(); x.fill();
   x.font = '700 22px system-ui'; x.textAlign = 'center'; x.textBaseline = 'middle'; const n = Math.atan2(-d[0], d[1]); x.fillText('N', R + Math.sin(n) * 104, R - Math.cos(n) * 104); x.restore();
 }

@@ -149,7 +149,7 @@ function* buildChunk(trip, mats, index, night) {
         const open2 = (i, s) => flat(s) || Math.min(lineAt(q, i, s) - lineAt(q, i - 1, s), lineAt(q, i + 1, s) - lineAt(q, i, s)) > LW * .55;   // 漸變處：車道夠寬了才開始畫線
         const dash = i => { const lat = line(i), solid = stop ? b - 25 : b; for (let s = Math.ceil(a / 10) * 10; s < solid; s += 10) if (open2(i, s)) strip(G.paint, s, Math.min(s + 4, solid), off(lat, -.06), off(lat, .06), .01, W); if (stop) strip(G.paint, Math.max(a, solid), b - .5, off(lat, -.06), off(lat, .06), .01, W); };
         for (let i = 1; i < q.n; i++) if (i !== q.island) dash(i);
-        if (left !== 'none') for (let i = 1; i < q.n; i++) for (let s = Math.ceil(a / 10) * 10; s < b; s += 10) if (i < q.n - 1 || flat(s)) strip(G.paint, s, Math.min(s + 4, b), -(q.opp === 'median' ? MEDIAN : 0) - i * LW - .06, -(q.opp === 'median' ? MEDIAN : 0) - i * LW + .06, .01, W);
+        if (left !== 'none') for (let i = 1; i < q.back; i++) for (let s = Math.ceil(a / 10) * 10; s < b; s += 10) if (i < q.back - 1 || flat(s)) strip(G.paint, s, Math.min(s + 4, b), -(q.opp === 'median' ? MEDIAN : 0) - i * LW - .06, -(q.opp === 'median' ? MEDIAN : 0) - i * LW + .06, .01, W);
         if (left === 'line') for (const x of [-.17, .05]) strip(G.paint, a, b, x, x + .12, .01, Y); else strip(G.paint, a, b, off(line(0), .15), off(line(0), .27), .01, left === 'median' ? Y : W);
         for (const [m, n] of openRuns(a, b, 1)) strip(G.paint, m, n, off(w, -.27), off(w, -.15), .01, W);
         // 路面痕跡：補丁、人孔蓋、裂縫、水窪
@@ -213,13 +213,13 @@ function* buildChunk(trip, mats, index, night) {
   }
   // 示範路線
   const edge = x => { const a = carPoint(trip, x - .7), b = carPoint(trip, x + .7), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, p = carPoint(trip, x), n = [(b[1] - a[1]) / l * 1.5, -(b[0] - a[0]) / l * 1.5]; return [[p[0] - n[0], p[1] - n[1]], [p[0] + n[0], p[1] + n[1]]]; };
-  for (let s = Math.max(s0, 0); s < Math.min(s1, length); s += 2) { const e = Math.min(s + 2, length), [a, b] = edge(s), [d, c] = edge(e); G.guide.quad(V(a, .035), V(b, .035), V(c, .035), V(d, .035), UP, [0, s / 8, 1, e / 8]);
+  for (let s = Math.max(s0, 0); s < Math.min(s1, length); s += 2) { const e = Math.min(s + 2, length), [a, b] = edge(s), [d, c] = edge(e); G[spanAt(trip, s).src === 'guess' ? 'guess' : 'guide'].quad(V(a, .035), V(b, .035), V(c, .035), V(d, .035), UP, [0, s / 8, 1, e / 8]);
     if (trip.turns.some(t => Math.abs(t.s - s) < 40)) G.asphalt.quad(V(a, -.012), V(b, -.012), V(c, -.012), V(d, -.012), UP, [0, s / 12, .25, e / 12]); }   // 轉彎的軌跡下方一定是柏油
 
   yield;
-  const group = new THREE.Group(), ground = ['asphalt', 'paving', 'paint', 'guide', 'grass', 'decal', 'puddle', 'pool', 'light', 'shade'];
-  for (const [k, g] of Object.entries(G)) if (g.i.length && k !== 'guide') { const m = g.mesh(mats[k], !ground.includes(k), !['pool', 'light', 'shade'].includes(k)); if (k === 'pool') m.renderOrder = 3; if (k === 'shade') m.renderOrder = 1; group.add(m); if (g.p.length > 9000) yield; }
-  if (G.guide.i.length) { group.guide = G.guide.mesh(mats.guide, false, false); group.guide.renderOrder = 2; group.add(group.guide); }
+  const group = new THREE.Group(), ground = ['asphalt', 'paving', 'paint', 'grass', 'decal', 'puddle', 'pool', 'light', 'shade'];
+  for (const [k, g] of Object.entries(G)) if (g.i.length && k !== 'guide' && k !== 'guess') { const m = g.mesh(mats[k], !ground.includes(k), !['pool', 'light', 'shade'].includes(k)); if (k === 'pool') m.renderOrder = 3; if (k === 'shade') m.renderOrder = 1; group.add(m); if (g.p.length > 9000) yield; }
+  group.guide = new THREE.Group(); group.add(group.guide); for (const k of ['guide', 'guess']) if (G[k].i.length) { const m = G[k].mesh(mats[k], false, false); m.renderOrder = 2; group.guide.add(m); }
   if (signs.geo.i.length) group.add(signs.mesh(night));
   if (wires.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(wires, 3)); group.add(new THREE.LineSegments(g, mats.wire ??= new THREE.LineBasicMaterial({ color: 0x1a1b1d }))); }
   return group;
@@ -358,7 +358,7 @@ export function createScene(cv) {
       envScene.children[2].visible = night; post?.look(night); mats.asphalt.roughness = night ? .62 : 1; mats.pool.visible = night; tail.emissiveIntensity = night ? 1.5 : .6; plate.emissiveIntensity = night ? .5 : .05; under.material.opacity = night ? .7 : .9; redTape.color.set(0xff1a0c).multiplyScalar(night ? 1.15 : .5); wetTape.color.set(0xff1a0c).multiplyScalar(night ? .32 : .05); carTape.color.set(0xff2412).multiplyScalar(night ? .9 : .22); for (const o of [...beams, rear]) o.visible = night;
       makeTraffic(); clear(); return night;
     },
-    // 畫出里程 s 的畫面；sure = false 時路上的綠線變黃，代表車道是推估的
+    // 畫出里程 s 的畫面。路上的線：綠色是有車道資料，黃色是推估；sure = false（離開路線）時全部變黃
     render(s, sure = true, moving = false) {
       if (!trip || !cv.clientWidth) return;
       const first = Math.floor((s - BEHIND) / CHUNK), last = Math.floor(Math.min(s + AHEAD, trip.length + 70) / CHUNK);
@@ -371,7 +371,7 @@ export function createScene(cv) {
         let r; do r = pending.work.next(); while (!r.done && (rush || performance.now() - begin < 5));
         if (!r.done) break; chunks.set(pending.k, r.value); scene.add(r.value); pending = null; shadowAt.x = 1e9; if (!rush) break;
       }
-      for (const [k, g] of chunks) if (g.guide) g.guide.visible = k * CHUNK < s + 150;     // 折返路線的回程綠線先不顯示
+      for (const [k, g] of chunks) g.guide.visible = k * CHUNK < s + 150;     // 折返路線的回程綠線先不顯示
       const p = carPoint(trip, s), a = carPoint(trip, s - 1), b = carPoint(trip, s + 1);
       car.position.set(p[0], 0, -p[1]); car.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); mats.guide.map = mats.guide.userData.maps[sure ? 0 : 1]; street.rsO.value.copy(car.position); street.rsF.value.set(b[0] - a[0], 0, a[1] - b[1]).normalize(); street.rsGo.value = s;
       const turn = sure ? signalAt(trip, s) : 0, lit = !moving || performance.now() % 720 < 400; for (const d of [-1, 1]) blink[d].emissiveIntensity = turn === d && lit ? 2.6 : 0; for (const o of flares) o.visible = turn === o.userData.side && lit;

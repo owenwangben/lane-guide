@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { LINE, LABELS } from './lane.js';
 import { fetchRoute, landKind } from './services.js';
-import { countLanes, freeway, plan, settle } from './sight.js';
+import { conclude, countLanes, freeway, plan, settle } from './sight.js';
 import { FREEWAY } from './freeway.js';
 import { allowedLanes, blocked, buildTrip, chase, cue, carLat, carPoint, formAt, groundAt, laneAt, lineAt, lotAt, makePath, nearTrack, needReroute, onRoute, random, readFix, rightAt, signalAt, simSpeed, skip, spanAt, stepFlow, stepTraffic, stepWalkers, sunAt, walkAt } from './nav.js';
 
@@ -71,6 +71,17 @@ assert.equal(settle([sure(3, 4)], 4).n, 4); assert.equal(settle([sure(3, 4)], 0)
 const street = (seen, tags) => buildTrip({ shape: [0, 1, 2, 3].map(i => [121.5 + i * .003, 25]), edges: [0, 1, 2].map(i => ({ ...edge, traversability: 'forward', names: ['測試路' + '一二三'[i] + '段'], way_id: i + 1, begin_shape_index: i, end_shape_index: i + 1 })), maneuvers: [], tags, seen }).spans.map(q => [q.n, q.src, !!q.ok]);
 assert.deepEqual(street({ '1+': { n: 3, max: 3, src: 'photo' }, '2+': { n: 2, max: 2, src: 'photo' } }, { 1: { lanes: '3' }, 2: { lanes: '4' } }), [[3, 'count', true], [2, 'photo', false], [3, 'guess', false]]);
 assert.deepEqual(street({ '3+': { width: 13.4 } }, { 1: { lanes: '2' } }).at(-1), [4, 'guess', false], '量得到路寬就用路寬猜');
+// 雙向道只寫總數 1、2、3 時不可靠，要有別的資料相符才算有資料（光復北路：OSM 寫 1，實際每向 2 線，曾經畫成合計 2 線而且是綠色）
+const both = (tags, seen) => { const q = buildTrip({ shape: [0, 1, 2].map(i => [121.5 + i * .003, 25]), edges: [0, 1].map(i => ({ ...edge, names: ['測試路'], way_id: i + 1, begin_shape_index: i, end_shape_index: i + 1 })), maneuvers: [], tags, seen }).spans[0]; return [q.n, q.src, q.ok, q.leftWidth / 3.5]; };
+assert.deepEqual(both({ 1: { lanes: '1' }, 2: { lanes: '4' } }), [2, 'guess', undefined, 2], 'OSM 寫 1：看同一條路附近，標成推估');
+assert.deepEqual(both({ 1: { lanes: '2' }, 2: { lanes: '4' } }), [1, 'guess', undefined, 1], 'OSM 寫 2、沒有佐證：標成推估');
+assert.deepEqual(both({ 1: { lanes: '2' } }, { '1+': { n: 1, max: 1, src: 'map' } }), [1, 'count', 'map', 1], 'OSM 寫 2、路寬相符：有資料');
+assert.deepEqual(both({ 1: { lanes: '2' } }, { '1+': { n: 2, max: 2, src: 'photo' } }), [2, 'guess', undefined, 2], 'OSM 和空照圖矛盾：用空照圖的線數，標成推估');
+assert.deepEqual(both({ 1: { lanes: '3', 'lanes:forward': '1', 'lanes:backward': '2' } }), [1, 'count', undefined, 2], '兩向線數不同時，對向照對向的畫');
+// 雙向道的空照圖：兩側要對稱才算數；年份互相矛盾不算；路寬裝不下 4 線就是每向 1 線
+const half = (n, clear) => ({ n, max: n, sure: true, clear });
+assert.deepEqual(conclude([half(2, true)], [16], 0, false), { n: 2, max: 2, src: 'photo' }); assert.deepEqual(conclude([half(2, false)], [15], 0, false), { weak: 2 }); assert.deepEqual(conclude([half(3, false), half(2, true)], [23], 0, false), { weak: 3 });
+assert.deepEqual(conclude([null, null], [8, 11.4], 0, false), { n: 1, max: 1, src: 'map' }); assert.deepEqual(conclude([null], [8], 2, false), {}, 'OSM 寫每向 2 線時，不能只用路寬推翻'); assert(conclude([null], [18.6], 0, false).width > 6, '寬的路用路寬猜');
 // 國道偵測器：要在同一個方向、同一層（平面或高架）的路上才算
 const [vLon, vLat, vN, vDir] = FREEWAY.find(v => v[3] === 180 && !v[4]), drive = (way, names) => freeway({ shape: [[vLon, vLat - .004 * way], [vLon, vLat], [vLon, vLat + .004 * way]], edges: [0, 1].map(i => ({ ...edge, traversability: 'forward', road_class: 'motorway', names, begin_shape_index: i, end_shape_index: i + 1 })) });
 assert.equal(vDir, 180); assert.equal(drive(-1, ['國道1號'])['1+']?.n, vN); assert.deepEqual(drive(1, ['國道1號']), {}, '反方向的偵測器不能用'); assert.deepEqual(drive(-1, ['五股楊梅高架道路']), {}, '平面的偵測器不能用在高架');

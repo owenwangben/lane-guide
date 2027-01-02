@@ -141,6 +141,16 @@ export function settle(found, osm = 0) {
   return n && (osm ? vote(n, use) === ok.length && vote(n, use) + found.filter(r => r && !r.sure && r.n === n).length >= 2 : vote(n, use) * 3 >= ok.length * 2) ? { n, max: n } : null;
 }
 
+// 一條 way 的判讀結果。雙向道：數線最少會數出 2 線，所以兩側邊線要對稱（clear）、各年份不互相矛盾才算有把握，不然每向 1 線也會看成 2 線；
+// 沒看到 2 線、路寬又不到 12 公尺（裝不下 4 線）就是每向 1 線；更寬的每向扣掉約 2.2 公尺的停車格或機車道，拿來猜線數
+export function conclude(found, widths, osm, one) {
+  const votes = found.filter(q => q?.sure), r = settle(one ? found : found.map(q => q && { ...q, sure: q.sure && q.clear }), osm);
+  if (r && (one || votes.every(q => r.n >= q.n && r.n <= q.max))) return { ...r, src: 'photo' };
+  if (one) return widths.length ? { width: widths.sort((a, b) => a - b)[widths.length >> 1] } : {};
+  if (votes.length) return { weak: votes[0].n };
+  const wide = Math.max(...widths); return !widths.length ? {} : wide >= 12 ? { width: wide / 2 - 2.2 } : osm ? {} : { n: 1, max: 1, src: 'map' };
+}
+
 // ---- 沿路線判讀 ----
 // 要看的地方：同一條 way 裡最長的路段（路口之間）的中央，最多 3 處；照里程排
 export function plan({ shape, edges }, path = makePath(shape)) {
@@ -160,14 +170,13 @@ export async function look(path, job, osm) {
   const found = [], widths = [];
   for (const { s, half } of job.at) {
     const kerb = await findKerbs(map, path, s), see = async load => countLanes(await findLines(load, path, s, half), kerb, job.one), a = await see(photo); found.push(a);
-    if (!a?.sure || osm && (osm < a.n || osm > a.max)) found.push(await see(older));      // 看不清楚，或和 OSM 不同：再看一次較早拍的
-    if (kerb && job.one && -kerb.l <= kerb.r + 2.6 && Math.abs(kerb.l + kerb.r) < 5.2 && kerb.r - kerb.l > 5 && kerb.r - kerb.l < 18) widths.push(kerb.r - kerb.l);
+    if (!a?.sure || !job.one && !a.clear || osm && (osm < a.n || osm > a.max)) found.push(await see(older));      // 看不清楚，或和 OSM 不同：再看一次較早拍的
+    const w = kerb && kerb.r - kerb.l; if (w > 5 && Math.abs(kerb.l + kerb.r) < 5.2 && (!job.one || w < 18 && -kerb.l <= kerb.r + 2.6)) widths.push(w);
   }
-  const r = settle(found, osm); if (r) return { ...r, src: 'photo' };
-  return widths.length ? { width: widths.sort((a, b) => a - b)[widths.length >> 1] } : {};
+  return conclude(found, widths, osm, job.one);
 }
 // 看里程 from～to 之間的路，同時最多 3 處，結果寫進 seen，回傳多了幾筆。看過的記在瀏覽器裡，下次走同一條路不用重看；OSM 的數字變了才重看
-const MEMO = 'lane-guide-seen', recall = () => { try { return JSON.parse(localStorage.getItem(MEMO)) ?? {}; } catch { return {}; } };
+const MEMO = 'lane-guide-seen-2', recall = () => { try { return JSON.parse(localStorage.getItem(MEMO)) ?? {}; } catch { return {}; } };
 export async function inspect(path, jobs, tags, seen, from, to, alive = () => true) {
   const memo = recall(), todo = jobs.filter(j => j.s >= from && j.s < to && !(j.key in seen)); let fresh = 0, added = 0;
   await Promise.all([0, 1, 2].map(async () => {

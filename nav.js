@@ -47,16 +47,20 @@ const glyphs = v => v.split('|').map(l => ['↰', '↑', '↱'].filter(g => l.sp
 const roadName = names => names?.find(n => /[一-鿿]/.test(n) && !/^[台臺]\d/.test(n)) ?? '';   // 不要「5」「台5線」這種編號
 
 export const keyOf = e => e.way_id + (e.forward === false ? '-' : '+');   // 每條 way 的每個行進方向
-// seen：sight.js 判讀的結果 { n, max, src } 或只有路寬 { width }。和 OSM 不同時用判讀的；ok：OSM 的數字和哪一種判讀相符
+// seen：sight.js 判讀的結果 { n, max, src }，或只有路寬 { width }、沒把握的線數 { weak }。和 OSM 不同時用判讀的；ok：OSM 的數字和哪一種判讀相符
+// 雙向道只寫總數時：奇數不知道兩向各幾線；寫 2 的常常其實是每向 2 線（2027-01-02 看航照抽查都市 19 處，錯 7 處）。沒有別的資料相符就標成推估
 export function readLanes(edge, tags = {}, seen) {
-  const oneway = edge.traversability !== 'both', way = edge.forward === false ? 'backward' : 'forward';
+  const oneway = edge.traversability !== 'both', [way, other] = edge.forward === false ? ['backward', 'forward'] : ['forward', 'backward'];
+  const own = tags['lanes:' + way], total = +tags.lanes, vague = !oneway && !own && MAJOR.includes(edge.road_class) && (total === 2 || total % 2 === 1);
+  const back = oneway ? undefined : +tags['lanes:' + other] || undefined;      // 對向幾線；沒寫就當成和我方一樣
   const turn = tags['turn:lanes:' + way] ?? (oneway ? tags['turn:lanes'] : undefined);
-  const count = +(tags['lanes:' + way] ?? (oneway ? tags.lanes : Math.ceil(tags.lanes / 2)));
+  const count = +(own ?? (oneway ? total : vague && total !== 2 ? 0 : Math.ceil(total / 2)));
   const bus = (tags['bus:lanes:' + way] ?? tags['bus:lanes'] ?? '').split('|').flatMap((v, i) => v === 'designated' ? [i + 1] : []);
   const fits = n => seen?.n && (n === seen.n || n - bus.length === seen.n) ? seen.src : undefined;
-  if (turn) { const arrows = glyphs(turn); return { n: arrows.length, arrows, bus, src: 'osm', ok: fits(arrows.length) }; }
-  if (count && (!seen?.n || fits(count))) return { n: count, bus, src: 'count', ok: fits(count) };
-  return seen?.n ? { n: seen.n, bus: [], src: seen.src } : { n: Math.max(1, edge.lane_count || 1), bus, src: 'guess', width: seen?.width };
+  if (turn) { const arrows = glyphs(turn); return { n: arrows.length, arrows, back, bus, src: 'osm', ok: fits(arrows.length) }; }
+  if (count && (fits(count) || !vague && !seen?.n)) return { n: count, back, bus, src: 'count', ok: fits(count) };
+  if (count && vague) return { n: seen?.n ?? count, bus, src: 'guess', keep: true };
+  return seen?.n ? { n: seen.n, bus: [], src: seen.src } : { n: seen?.weak ?? Math.max(1, edge.lane_count || 1), bus, src: 'guess', width: seen?.width };
 }
 
 const VERB = { 9: ['靠右', 1], 10: ['右轉', 1], 11: ['右後方轉彎', 1], 12: ['迴轉', 1], 13: ['迴轉', -1], 14: ['左後方轉彎', -1], 15: ['左轉', -1], 16: ['靠左', -1],
@@ -66,7 +70,7 @@ const VERB = { 9: ['靠右', 1], 10: ['右轉', 1], 11: ['右後方轉彎', 1], 
 const trunkName = n => n.replace(/[一二三四五六七八九十]+段$/, '');
 function fillGuess(segs) {
   const known = segs.filter(q => q.src !== 'guess' && !q.roundabout), usual = { motorway: 3, trunk: 3, primary: 3, secondary: 3, tertiary: 2 };
-  for (const q of segs) if (q.src === 'guess' && !q.roundabout && !q.ramp && MAJOR.includes(q.cls)) {
+  for (const q of segs) if (q.src === 'guess' && !q.keep && !q.roundabout && !q.ramp && MAJOR.includes(q.cls)) {
     const two = o => o.opp === 'line', near = known.filter(o => q.name && trunkName(o.name) === trunkName(q.name) && two(o) === two(q)).sort((a, b) => Math.abs(a.s - q.s) - Math.abs(b.s - q.s)).slice(0, 3).map(o => o.n).sort((a, b) => a - b);
     q.n = q.width ? Math.max(1, Math.round((q.width - .3) / 3.35)) : near[near.length >> 1] ?? (two(q) ? q.n : Math.max(q.n, usual[q.cls]));
   }
@@ -135,7 +139,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
   for (const s of [0, ...crosses.filter(c => c.major).map(c => c.a), ...turns.map(t => t.stop)])
     if (s >= 0 && s < length && !starts.has(s)) starts.set(s, { ...active(s), s });
   let spans = [...starts.values()].filter(q => q.s < length).sort((a, b) => a.s - b.s);
-  const same = (a, b) => a.n === b.n && a.island === b.island && a.cls === b.cls && a.name === b.name && a.opp === b.opp && a.src === b.src && a.ok === b.ok && a.unsure === b.unsure && String(a.arrows) === String(b.arrows);
+  const same = (a, b) => a.n === b.n && a.island === b.island && a.cls === b.cls && a.name === b.name && a.opp === b.opp && a.back === b.back && a.src === b.src && a.ok === b.ok && a.unsure === b.unsure && String(a.arrows) === String(b.arrows);
   // 太短的片段（路口內的連接段）併進下一段
   spans.forEach((q, i) => { const next = spans[i + 1]; if (next && next.s - q.s < (q.src === 'guess' ? 40 : 15) && !turns.some(t => t.dir && t.stop > q.s + 0.5 && t.stop <= next.s + 0.5)) { next.s = q.s; q.drop = true; } });
   spans = spans.filter(q => !q.drop);
@@ -144,7 +148,7 @@ export function buildTrip({ shape, edges, maneuvers, tags = {}, pois = [], sides
     q.end = spans[i + 1]?.s ?? length; q.prev = spans[i - 1];
     q.turn = turns.find(t => t.dir && t.stop > q.s + 0.5 && t.stop <= q.end + 0.5);
     q.width = q.n * LW + (q.island ? ISLAND : 0);
-    q.leftWidth = q.opp === 'none' ? 0 : q.opp === 'line' ? q.n * LW : MEDIAN + q.n * LW;
+    q.back ??= q.n; q.leftWidth = q.opp === 'none' ? 0 : (q.opp === 'line' ? 0 : MEDIAN) + q.back * LW;
   });
 
   linkSpans(spans, crossAt, joins);
@@ -456,7 +460,7 @@ export function stepTraffic(trip, cars, s, dt, rnd) {
     if (gone(c)) { const first = c.at == null; if (first && rnd() < .4) return leave(c, rnd, 7); Object.assign(c, { at: first ? s + 20 + rnd() * 290 : s + 250 + rnd() * 70, lane: rnd() < .5 ? 0 : 1, v: 7 + rnd() * 5 }); }
     const stop = bends.findLast(b => b.s <= c.at)?.b ?? 2, front = Math.max(stop, ...cars.filter(o => o !== c && o.lane === c.lane && o.at != null && o.at < c.at).map(o => o.at + 9));
     c.at = Math.max(front, c.at - (c.v ??= 9) * dt);
-    const lat = q => -(q.opp === 'median' ? MEDIAN : 0) - (Math.min(c.lane, q.n - 1) + .5) * LW, q = spanAt(trip, c.at), was = q.prev && q.prev.opp !== 'none' ? q.prev : q;
+    const lat = q => -(q.opp === 'median' ? MEDIAN : 0) - (Math.min(c.lane, q.back - 1) + .5) * LW, q = spanAt(trip, c.at), was = q.prev && q.prev.opp !== 'none' ? q.prev : q;
     const mine = legAt(trip, c.at), p = trip.path.pt(c.at, mix(lat(was), lat(q), q.ease ? ease((c.at - q.s) / q.ease) : 1)), d = trip.path.dir(c.at);
     const show = c.at > 2 && c.at < trip.length - 2 && (mine === here || mine === here + 1 && !bends[here].back) && q.opp !== 'none' && sidewalk(q) > 3 && formAt(trip, c.at).form !== 'tunnel' && !trip.islands.some(o => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) < o.r + 14) && ![-1.8, 0, 1.8].some(k => { const at = [p[0] + d[0] * k, p[1] + d[1] * k]; return nearTrack(trip, at, 2.3) || onOtherLeg(trip, at, c.at); });
     return { p, d, show };
